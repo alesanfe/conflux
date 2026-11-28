@@ -11,4 +11,30 @@ services:
     volumes:
       - ./config.json:/app/config.json:ro        # opcional: quita si no existe
       - ./sources.json:/app/sources.json:ro      # opcional
+    # El ISP del host hace null-route del rango Cloudflare 188.114.96.0/24
+    # (SYN descartado). Los addons que resuelven ahí fallan con timeout.
+    # Cloudflare anycast es intercambiable por Host/SNI: cualquier IP CF
+    # reachable sirve cualquier sitio CF-proxied → fijamos 104.16.85.20.
+    # Si un addon nuevo vuelve a fallar con timeout/error, mirar su IP:
+    # si es 188.114.x.x, añadir su dominio aquí (y en AGH para clientes LAN).
+    extra_hosts:
+      - "torrentsdb.com:104.16.85.20"
+      - "torrentio.strem.fun:104.16.85.20"
+      - "addon.notorrent2.workers.dev:104.16.85.20"
+      - "anime-kitsu.strem.fun:104.16.85.20"
+      - "stravo.site:104.16.85.20"
+      - "v2.stravo.site:104.16.85.20"
+      - "hyper.stravo.site:104.16.85.20"
+      - "fenixflix.fenixhub.online:104.16.85.20"
+      - "torrent-catalogs.strem.fun:104.16.85.20"
+      - "indiastreams.rdata.in:104.16.85.20"
+      - "indiastreams.pages.dev:104.16.85.20"
+      - "ytztvio.galacticcapsule.workers.dev:104.16.85.20"
+      - "onepace.arl.sh:104.16.85.20"
+    # Python ligero (~60MB en reposo); 512m cubre fan-out de scrapers
+    # concurrentes sin dejar que un pico desborde al host.
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     restart: unless-stopped
