@@ -224,7 +224,12 @@ codificar la tupla discriminadora `(fuente, tipo, id)` — el cid es
   `_CFG_ENV_REF` re-emite la ref en `_save_cfg` (nunca el valor resuelto).
 - ranking: `res > cached > _qscore(rip+hdr+codec+audio) > seeds(+500 ES) > size`
   — los campos de `extract_fields` ordenan, no solo decoran; `_lang_rows`
-  devuelve 6-tupla `(out,res,seeds,size,cached,qscore)`.
+  devuelve 6-tupla `(out,res,seeds,size,cached,qscore)`. Los boosts (ES +500,
+  stream_preferred +300) SOLO se aplican si `_viable_stream`: torrent con
+  infoHash necesita ≥_MIN_SEEDS (10, medido: <10 = swarm no conectable,
+  TTFB>50s) o cached CON debrid configurado (el '☁️' de upstream sin debrid
+  no vale); url/http siempre viable. Un torrent inviable se ordena por seeds
+  crudos — muere en el fondo, no en el top.
 
 ## Decisiones vigentes
 

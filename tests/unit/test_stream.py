@@ -1430,6 +1430,42 @@ class TestScoringContrato(unittest.TestCase):
         self.assertEqual(k[3], -(7 + 500))             # seeds + es boost
         self.assertEqual(k[4], (0, -2.0))              # size: (banda, -gb)
 
+    def test_viable_stream(self):
+        """STR-004: inviable = torrent con <_MIN_SEEDS (medido: TTFB>50s)."""
+        ih = {'infoHash': 'a' * 40}
+        self.assertTrue(S._viable_stream({'url': 'http://x'}, 0))      # http: sin swarm
+        self.assertTrue(S._viable_stream('out', 7))                    # legado no-dict
+        self.assertFalse(S._viable_stream(ih, 3))                      # torrent muerto
+        self.assertFalse(S._viable_stream(ih, 9))
+        self.assertTrue(S._viable_stream(ih, 10))                      # umbral
+        self.assertTrue(S._viable_stream(ih, 500))
+
+    def test_boost_no_rescata_muerto(self):
+        """ES con 3 seeds NO recibe +500: un EN sano le gana en seeds-sort."""
+        from tests import cfg_swap
+        rows = [({'name': 'es', 'title': 'x', 'infoHash': 'a' * 40},
+                 '1080P', 3, 1.0, 0, {'es': True}, 's'),
+                ({'name': 'en', 'title': 'y', 'infoHash': 'b' * 40},
+                 '720P', 60, 1.0, 0, {'es': False}, 's')]
+        _, undo = cfg_swap(stream_sort=['seeds'])
+        try:
+            self.assertEqual(S._rows_out(rows)[0]['name'], 'en')
+        finally:
+            undo()
+
+    def test_boost_es_vivo_intacto(self):
+        """ES con swarm sano sigue ganando +500 sobre EN de menos seeds."""
+        from tests import cfg_swap
+        rows = [({'name': 'en', 'title': 'x', 'infoHash': 'a' * 40},
+                 '1080P', 100, 1.0, 0, {'es': False}, 's'),
+                ({'name': 'es', 'title': 'y', 'infoHash': 'b' * 40},
+                 '720P', 20, 1.0, 0, {'es': True}, 's')]
+        _, undo = cfg_swap(stream_sort=['seeds'])
+        try:
+            self.assertEqual(S._rows_out(rows)[0]['name'], 'es')   # 520 > 100
+        finally:
+            undo()
+
 
 class TestLangRows(unittest.TestCase):
     """_lang_rows: sin override solo añade el es-boost horneado; con override

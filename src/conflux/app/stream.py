@@ -31,7 +31,7 @@ from conflux.core.state import (
 from conflux.domain.lists import _M3U, _m3u_metas
 from conflux.domain.sources import _resolve_sid
 from conflux.domain.text import RANK, _ad_link, _disp_sig, _playable, _qscore, _skip_manifest, _spam, build_display, norm_stream
-from conflux.infra.debrid import _debrid_mark
+from conflux.infra.debrid import _db_cfgs, _debrid_mark
 from conflux.infra.net import _session, fetch
 from conflux.infra.easynews import _easynews
 from conflux.infra.newznab import _newznab, _nntp_server
@@ -406,9 +406,25 @@ def _pref_text(out):
     return ' '.join(str(out.get(k) or '') for k in _STREAM_TEXT)
 
 
+_MIN_SEEDS = 10        # medido en vivo: <10 seeds = swarm no conectable
+                       # (TTFB>50s); los reportados por tracker son optimistas
+
+
+def _viable_stream(out, seeds, cached=0):
+    """¿Puede reproducirse? url/directo siempre (sin swarm); torrent solo si
+    reporta ≥_MIN_SEEDS o está cached CON debrid configurado — el flag '☁️'
+    de upstream sin debrid no implica copia cacheada real. Un stream
+    inviable no recibe boosts (ES/preferred): no debe vencer a uno sano."""
+    if not (isinstance(out, dict) and out.get('infoHash')):
+        return True                                     # http/usenet: sin P2P
+    return seeds >= _MIN_SEEDS or (bool(cached) and bool(_db_cfgs()))
+
+
 def _seed_score(r, pat=None):
     """seeds crudos + boosts de preferencia: idioma ES (+500) y
-    stream_preferred (+300 si matchea el título)."""
+    stream_preferred (+300 si matchea el título). Solo en viables."""
+    if not _viable_stream(r[0], r[2], r[4]):
+        return r[2]
     if pat is None:
         pat = _pref_pat()
     return r[2] + 500 * (1 if r[5]['es'] else 0) + _pref_hit(r[0], pat)
@@ -445,7 +461,9 @@ def _size_band(sz):
 
 _SORT_FNS = {'res': lambda r: -RANK.get(r[1], 0), 'cached': lambda r: -r[4],
              'quality': lambda r: -r[5],
-             'seeds': lambda r: -(r[2] + _pref_boost(r[0])),   # ES ya va en r[2] (lang_rows)
+             'seeds': lambda r: -(r[2] + (_pref_boost(r[0])    # ES ya va en r[2]
+                                        if _viable_stream(r[0], r[2], r[4])
+                                        else 0)),
              'size': lambda r: (_size_band(r[3]), -r[3])}
 _SORT_DEF = ('res', 'cached', 'quality', 'seeds', 'size')
 
@@ -493,7 +511,10 @@ def _lang_rows(rows):
             f['_dsig'] = dsig
             out = dict(out)
             out['name'], out['title'] = build_display(f, short)
-        rr.append((out, res, seeds + (500 if es else 0), size, cached, _qscore(f)))
+        rr.append((out, res,
+                   seeds + (500 if es and _viable_stream(out, seeds, cached)
+                            else 0),
+                   size, cached, _qscore(f)))
     return rr
 
 
@@ -522,11 +543,15 @@ def _rows_out(rows):
     pat = _pref_pat()                                    # 1 vez por sort: antes por fila
     if order == _SORT_DEF:                               # caso común: key plana, sin dispatch
         rr.sort(key=lambda r: (-RANK.get(r[1], 0), -r[4], -r[5],
-                               -(r[2] + _pref_hit(r[0], pat)),
+                               -(r[2] + (_pref_hit(r[0], pat)
+                                        if _viable_stream(r[0], r[2], r[4])
+                                        else 0)),
                                (_size_band(r[3]), -r[3])))
     else:
         rr.sort(key=lambda r: tuple(
-            -(r[2] + _pref_hit(r[0], pat)) if o == 'seeds' else _SORT_FNS[o](r)
+            -(r[2] + (_pref_hit(r[0], pat)
+                      if _viable_stream(r[0], r[2], r[4]) else 0))
+            if o == 'seeds' else _SORT_FNS[o](r)
             for o in order))
     return [r[0] for r in _light_pass(rr)]
 
