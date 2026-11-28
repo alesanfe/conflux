@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import urllib.parse
+import urllib.request
 from concurrent.futures import as_completed
 
 from conflux.core import cfg, state as _st
@@ -626,6 +627,60 @@ def _nntp_mark(out):
     out[:] = [s for s in out if s is not None]
 
 
+# ---- precalentado del engine P2P (STR-005): play casi instantáneo ----
+_WARM_C: dict = {}            # (ih,fi) -> ts del último warm
+_WARM_PEND: set = set()       # warms en vuelo — dedup entre requests seguidas
+_WARM_TTL = 900               # 15min: el engine suelta torrents idle
+_WARM_TIMEOUT = 25
+
+
+def _engine_url():
+    """cfg.engine_url (vacío = feature off); normalizada sin slash final."""
+    return (cfg._cfgget('engine_url') or '').rstrip('/')
+
+
+def _engine_warm_one(engine, s):
+    """GET Range 0-0 al engine: precalienta announce+conexiones+metadata y
+    la primera pieza del stream top — cuando el usuario da a play el TTFB
+    es ~1-2s en vez de 5-15s. Coste: ~1 pieza de bajada por warm."""
+    ih, fi = s['infoHash'], s.get('fileIdx', 0)
+    try:
+        trs = '&'.join('tr=' + urllib.parse.quote(u)
+                       for u in (s.get('sources') or [])
+                       if isinstance(u, str) and u.startswith('tracker:'))
+        url = f"{engine}/{ih}/{fi}" + (f"?{trs}" if trs else '')
+        req = urllib.request.Request(url, headers={'Range': 'bytes=0-0'})
+        with urllib.request.urlopen(req, timeout=_WARM_TIMEOUT) as r:  # nosec B310 — url propia
+            r.read(64)                                # fuerza metadata+pieza 0
+        log_ev('engine_warm_ok', ih=ih[:12])
+    except Exception as e:                            # noqa: BLE001 — best-effort
+        log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])
+    finally:
+        _WARM_PEND.discard((ih, fi))
+
+
+def _engine_warm(streams):
+    """Encola el warm del primer torrent de la lista (el top ya está
+    ordenado por viabilidad). Dedup (ih,fi) 15min + en vuelo. Off:
+    engine_url vacío o engine_warm=false."""
+    engine = _engine_url()
+    if not engine or not cfg._cfgget('engine_warm', True):
+        return
+    now = _st.CLOCK.time()
+    for s in streams[:8]:
+        ih = s.get('infoHash')
+        if not isinstance(ih, str) or len(ih) != 40:
+            continue                                  # http/usenet: sin engine
+        k = (ih.lower(), s.get('fileIdx', 0))
+        if k in _WARM_PEND or now - _WARM_C.get(k, 0) < _WARM_TTL:
+            return                                    # ya caliente/en vuelo
+        _WARM_C[k] = now
+        _WARM_PEND.add(k)
+        _POOL_BG.submit(_engine_warm_one, engine, s)
+        log_ev('engine_warm', ih=ih[:12])
+        return
+
+
 def handle_stream(stype, sid):
     """GET /stream — agrega fuentes (pool), dedup, ordena, marca debrid y filtra urls muertas."""
     if sid.startswith('m3u:'):                              # canales M3U propios
@@ -641,6 +696,7 @@ def handle_stream(stype, sid):
         _nntp_mark(out)                            # 'servers' efectivo por request
         _url_health(out)                           # veredicto muerto filtra también el caché
         _hash_health(out)                          # veredictos scrape: filtran también el caché
+        _engine_warm(out)                          # precalienta el top en el engine
         return {'streams': out}
     state = _ensure_collect(key)
     state['done'].wait(STREAM_BUDGET)
@@ -658,6 +714,7 @@ def handle_stream(stype, sid):
     _nntp_mark(out)                                          # 'servers' efectivo por request
     _url_health(out)                                         # HEAD async a streams http
     _hash_health(out)                                        # infoHash sin swarm ni hints fuera
+    _engine_warm(out)                                        # precalienta el top en el engine
     return {'streams': out}
 
 

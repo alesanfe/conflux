@@ -2016,3 +2016,78 @@ class TestCollectNzPerfil(unittest.TestCase):
                                 'shared': True})
         from conflux.core.cfg import _PROF          # y restaura tras el worker
         self.assertIsNone(_PROF.cfg)
+
+
+class TestEngineWarm(unittest.TestCase):
+    """STR-005: precalienta el stream top en el engine P2P — play ~1-2s."""
+
+    def setUp(self):
+        S._WARM_C.clear(); S._WARM_PEND.clear()
+
+    def tearDown(self):
+        S._WARM_C.clear(); S._WARM_PEND.clear()
+
+    def _tor(self, ih='a' * 40, fi=0):
+        return {'name': 't', 'title': 'x', 'infoHash': ih, 'fileIdx': fi,
+                'sources': ['tracker:udp://t1:443/announce']}
+
+    def test_off_sin_engine_url(self):
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='')
+        try:
+            with mock.patch.object(S._POOL_BG, 'submit') as m:
+                S._engine_warm([self._tor()])
+                m.assert_not_called()
+        finally:
+            undo()
+
+    def test_encola_primer_torrent(self):
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S._POOL_BG, 'submit') as m:
+                s = self._tor()
+                S._engine_warm([{'url': 'http://x', 'name': 'h'}, s])
+                m.assert_called_once()
+                self.assertEqual(m.call_args.args[1], 'http://eng:8080')
+                self.assertIs(m.call_args.args[2], s)
+            self.assertIn(('a' * 40, 0), S._WARM_C)
+        finally:
+            undo()
+
+    def test_dedup_ttl_y_toggle(self):
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S._POOL_BG, 'submit') as m:
+                S._engine_warm([self._tor()])
+                S._engine_warm([self._tor()])          # misma (ih,fi): dedup
+                self.assertEqual(m.call_count, 1)
+            _, undo2 = cfg_swap(engine_warm=False)
+            try:
+                with mock.patch.object(S._POOL_BG, 'submit') as m:
+                    S._engine_warm([self._tor('b' * 40)])
+                    m.assert_not_called()
+            finally:
+                undo2()
+        finally:
+            undo()
+
+    def test_warm_one_pide_range_y_trackers(self):
+        """GET al engine lleva Range 0-0 + tr= de los trackers del stream."""
+        seen = {}
+        class _R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return b'x'
+        def _open(req, timeout=0):
+            seen['url'] = req.full_url
+            seen['range'] = req.get_header('Range')
+            return _R()
+        s = self._tor()
+        with mock.patch.object(S.urllib.request, 'urlopen', side_effect=_open):
+            S._engine_warm_one('http://eng:8080', s)
+        self.assertEqual(seen['range'], 'bytes=0-0')
+        self.assertIn('/' + 'a' * 40 + '/0?', seen['url'])
+        self.assertIn('tr=tracker%3A', seen['url'])
+        self.assertNotIn(('a' * 40, 0), S._WARM_PEND)   # finally: desbloqueado

@@ -319,7 +319,8 @@ _CFG_DEFAULTS = {'m3u_path': '', 'debrid_provider': '', 'debrid_key': '',
                  'bind_host': '127.0.0.1', 'public_base': '',
                  'stremio_authkey': '', 'authkey_scrape': True,
                  'auto_update': False, 'update_channel': 'stable',
-                 'stream_light': True, 'iptv_health': True}
+                 'stream_light': True, 'iptv_health': True,
+                 'engine_url': '', 'engine_warm': True}
 
 CFG: dict[str, Any] = dict(_CFG_DEFAULTS)
 

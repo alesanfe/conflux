@@ -48,3 +48,12 @@ services:
         limits:
           memory: 512m
     restart: unless-stopped
+    # stremio_default: alcanza el engine P2P de stremio-server
+    # (http://stremio:8080) para el pre-warm del stream top (engine_url).
+    networks:
+      - default
+      - stremio_default
+
+networks:
+  stremio_default:
+    external: true
