@@ -31,6 +31,16 @@ services:
       - "indiastreams.pages.dev:104.16.85.20"
       - "ytztvio.galacticcapsule.workers.dev:104.16.85.20"
       - "onepace.arl.sh:104.16.85.20"
+      # Dominios hardcodeados en el código (scrapers/debrid/subs/EPG) que
+      # también resuelven a 188.114.x.x — auditados con grep de src/.
+      - "yts.lt:104.16.85.20"
+      - "api.ratingposterdb.com:104.16.85.20"
+      - "easydebrid.com:104.16.85.20"
+      - "epgshare01.online:104.16.85.20"
+      - "offcloud.com:104.16.85.20"
+      - "showrss.info:104.16.85.20"
+      - "unavatar.io:104.16.85.20"
+      - "www.premiumize.me:104.16.85.20"
     # Python ligero (~60MB en reposo); 512m cubre fan-out de scrapers
     # concurrentes sin dejar que un pico desborde al host.
     deploy:
