@@ -810,14 +810,42 @@ def _engine_url():
     return (cfg._cfgget('engine_url') or '').rstrip('/')
 
 
+_ENG_MAX_TRS = 10           # cada fuente re-anuncia cada 30s+DNS: ~25 = tormenta
+
+
+def _engine_trackers(s):
+    """tracker: sources saneados para el engine. Fuera dominios .local —
+    nombres mDNS/LAN (retracker.local y similares) jamás resuelven desde
+    fuera y su announce falla para siempre alimentando el peerSearch —
+    y tope _ENG_MAX_TRS: el engine re-anuncia TODAS las fuentes cada 30s
+    más DNS por cada una; con ~25 la tormenta de announces ahoga al
+    propio engine (caso real: ~50 DNS q/s y engines nuevos sordos)."""
+    out: list = []
+    for u in (s.get('sources') or []):
+        if not (isinstance(u, str) and u.startswith('tracker:')):
+            continue
+        try:
+            host = urllib.parse.urlsplit(u[len('tracker:'):]).hostname or ''
+        except Exception:                                   # noqa: BLE001
+            host = ''
+        if host.endswith('.local'):
+            continue
+        out.append(u)
+        if len(out) >= _ENG_MAX_TRS:
+            break
+    return out
+
+
 def _engine_media_url(engine, s):
-    """/{ih}/{fi}?tr=… — la url que el engine resuelve internamente para
-    warm y transcode (los hints de trackers siembran su lista)."""
+    """/{ih}/{fi}?tr=…&tr=dht:<ih> — la url que el engine resuelve
+    internamente para warm y transcode. Las fuentes dht: crean un canal
+    DHT de descubrimiento de peers (server.js 58268) — segundo camino
+    cuando los trackers no responden (engines por URL no traen DHT de
+    serie: peerSearch.sources se sustituye por la lista tr=)."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
     trs = '&'.join('tr=' + urllib.parse.quote(u)
-                   for u in (s.get('sources') or [])
-                   if isinstance(u, str) and u.startswith('tracker:'))
-    return f"{engine}/{ih}/{fi}" + (f"?{trs}" if trs else '')
+                   for u in _engine_trackers(s))
+    return f"{engine}/{ih}/{fi}?tr=dht%3A{ih}" + (f"&{trs}" if trs else '')
 
 
 def _engine_warm_one(engine, s):

@@ -2327,6 +2327,22 @@ class TestEngineVerdict(unittest.TestCase):
         self.assertLessEqual(len(S._ENG_ALIVE), 1050)
         self.assertIn(f'{2099:040x}', S._ENG_DEAD)           # conserva reciente
 
+    def test_media_url_inyecta_dht(self):
+        """tr=dht:<ih> siempre — canal DHT de respaldo (los engines por URL
+        no lo traen de serie); .local fuera (irresoluble, announce eterno);
+        tope 10 trackers (re-anuncian cada 30s + DNS por fuente)."""
+        s = {'infoHash': self.IH, 'fileIdx': 1,
+             'sources': (['tracker:udp://retracker.local/announce']
+                         + ['tracker:udp://t%d.example/announce' % i
+                            for i in range(12)])}
+        u = S._engine_media_url('http://eng:8080', s)
+        self.assertIn(f'{self.IH}/1?tr=dht%3A{self.IH}', u)
+        self.assertNotIn('retracker.local', u)
+        self.assertEqual(u.count('tr=tracker%3A'), 10)
+        s2 = {'infoHash': self.IH, 'fileIdx': 0, 'sources': []}
+        self.assertEqual(S._engine_media_url('http://eng:8080', s2),
+                         f'http://eng:8080/{self.IH}/0?tr=dht%3A{self.IH}')
+
     def test_warm_encola_check(self):
         """_engine_warm_one, tras el warm, encola el veredicto en ~20s."""
         class _Raw:
