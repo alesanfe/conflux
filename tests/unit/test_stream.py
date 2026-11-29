@@ -2110,11 +2110,20 @@ class TestEngineWarm(unittest.TestCase):
 
     def setUp(self):
         S._WARM_C.clear(); S._WARM_PEND.clear()
+        self._ih_idx = dict(S._IH_IDX)
+        self._idx_v = {k: list(v) for k, v in S._IDX_V.items()}
+        self._dead = dict(S._ENG_DEAD)
+        S._IH_IDX.clear(); S._IDX_V.clear(); S._ENG_DEAD.clear()
 
     def tearDown(self):
         S._WARM_C.clear(); S._WARM_PEND.clear()
+        S._IH_IDX.clear(); S._IH_IDX.update(self._ih_idx)
+        S._IDX_V.clear(); S._IDX_V.update(self._idx_v)
+        S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._dead)
 
-    def _tor(self, ih='a' * 40, fi=0):
+    def _tor(self, ih='a' * 40, fi=0, idx=None):
+        if idx:
+            S._IH_IDX[ih.lower()] = idx
         return {'name': 't', 'title': 'x', 'infoHash': ih, 'fileIdx': fi,
                 'sources': ['tracker:udp://t1:443/announce']}
 
@@ -2212,6 +2221,70 @@ class TestEngineWarm(unittest.TestCase):
         finally:
             undo()
             S._ENG_DEAD.clear(); S._ENG_DEAD.update(dead)
+
+    def test_warm_sonda_familias_sin_medir(self):
+        """STR-008b: además del top-N, sonda un representante por familia
+        indexer sin evidencia fresca — el veredicto re-puntúa TODA la
+        familia, no solo el ih tocado."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            rows = [self._tor('a' * 40, idx='FamA'), self._tor('b' * 40, idx='FamB'),
+                    self._tor('c' * 40, idx='FamA'), self._tor('d' * 40, idx='FamC'),
+                    self._tor('e' * 40, idx='FamD'), self._tor('f' * 40, idx='FamE'),
+                    self._tor('0' * 40, idx='FamF')]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows)
+                # top-3 (a,b,c) + sondas FamC/D/E/F (A y B ya calientes por top)
+                self.assertEqual(m.call_count, 3 + 4)
+                fam_ihs = {c.args[2]['infoHash'] for c in m.call_args_list[3:]}
+                self.assertEqual(fam_ihs, {'d' * 40, 'e' * 40, 'f' * 40, '0' * 40})
+        finally:
+            undo()
+
+    def test_warm_familia_ya_medida_no_sonda(self):
+        """Familia con evidencia fresca en _IDX_V: no se gasta engine en
+        re-sondearla — su _idx_factor ya corrige el ranking."""
+        from tests import cfg_swap
+        now = S._st.CLOCK.time()
+        S._IDX_V['FamA'] = [0, 2, now]              # medida y muerta hace nada
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            rows = [self._tor('a' * 40, idx='FamA'), self._tor('b' * 40, idx='FamB'),
+                    self._tor('c' * 40, idx='FamC'), self._tor('d' * 40, idx='FamA')]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows)
+                self.assertEqual(m.call_count, 3)   # solo el top — FamA no se re-sondea
+        finally:
+            undo()
+
+    def test_warm_familia_rep_muerto_prueba_siguiente(self):
+        """Rep de familia muerto no bloquea la sonda: se intenta con el
+        siguiente ih de la misma familia."""
+        from tests import cfg_swap
+        S._ENG_DEAD['a' * 40] = S._st.CLOCK.time()
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            rows = [self._tor('a' * 40, idx='FamA'), self._tor('b' * 40, idx='FamA')]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows)
+                m.assert_called_once()
+                self.assertEqual(m.call_args.args[2]['infoHash'], 'b' * 40)
+        finally:
+            undo()
+
+    def test_warm_fam_cap_cota(self):
+        """Las sondas familiares están acotadas por _WARM_FAM — un listado con
+        muchas familias no dispara engines ilimitados."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            rows = [self._tor(f'{i:040d}', idx=f'Fam{i}') for i in range(10)]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows)
+                self.assertEqual(m.call_count, 3 + S._WARM_FAM)
+        finally:
+            undo()
 
     def test_next_ep_precollect_sin_cascada(self):
         """Maratón: E -> pre-collect de E+1 con _pre=True (no encadena E+2);

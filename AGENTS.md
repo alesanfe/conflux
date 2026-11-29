@@ -254,6 +254,10 @@ codificar la tupla discriminadora `(fuente, tipo, id)` — el cid es
   min(1,(a+1)/(d+1)) penaliza los seeds declarados de familias que mueren
   (Rutracker "300 seeds"→105KB/s) y `_ENG_ALIVE_BONUS` corona ih probados.
   Ambos entran en `_pipe_sig` → re-score al siguiente request.
+  `_engine_warm` no solo calienta el top-N: sonda un representante por
+  familia indexer sin evidencia fresca (`_WARM_FAM`=5, `engine_warm_fam`) —
+  al abrir una peli/episodio se evalúan TODAS las familias presentes, no
+  solo las que toca el usuario.
 
 ## Decisiones vigentes
 

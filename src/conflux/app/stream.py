@@ -1001,12 +1001,15 @@ def _transcode_marks(streams):
 
 
 _WARM_TOP = 3               # torrents del top a precalentar (elección 1ª-3ª)
+_WARM_FAM = 5               # sondas extra: un rep por familia indexer sin medir
 
 
 def _engine_warm(streams):
     """Encola el warm de los primeros _WARM_TOP torrents de la lista (ya
     ordenada por viabilidad): si elige entre los primeros el play entra
-    caliente. Dedup (ih,fi) 15min + en vuelo. Off: engine_url vacío o
+    caliente. Además sonda un representante por familia indexer sin
+    evidencia fresca (_IDX_V): su veredicto re-puntúa TODA la familia.
+    Dedup (ih,fi) 15min + en vuelo. Off: engine_url vacío o
     engine_warm=false."""
     engine = _engine_url()
     if not engine or not cfg._cfgget('engine_warm', True):
@@ -1029,6 +1032,33 @@ def _engine_warm(streams):
         _POOL_WARM.submit(_engine_warm_one, engine, s)   # pool propio: timeouts 25s no ahogan el BG
         log_ev('engine_warm', ih=ih[:12])
         done += 1
+    fam_done = 0                                   # sonda por familia: medir
+    fam_seen = set()                               # TODOS los indexers, no solo
+    for s in streams:                              # los que toca el top-N
+        if fam_done >= _WARM_FAM:
+            break
+        ih = s.get('infoHash')
+        if not isinstance(ih, str) or len(ih) != 40:
+            continue
+        idx = _IH_IDX.get(ih.lower())
+        if not idx or idx in fam_seen:
+            continue
+        v = _IDX_V.get(idx)
+        if v and v[0] + v[1] and now - v[2] < _IDX_TTL:
+            fam_seen.add(idx)                      # familia ya medida: cubierta
+            continue
+        if _eng_dead(ih):
+            continue              # rep muerto: probar con otro de su familia
+        k = (ih.lower(), s.get('fileIdx', 0))
+        if k in _WARM_PEND or now - _WARM_C.get(k, 0) < _WARM_TTL:
+            fam_seen.add(idx)                      # el top-N ya lo calienta
+            continue
+        fam_seen.add(idx)
+        _WARM_C[k] = now
+        _WARM_PEND.add(k)
+        _POOL_WARM.submit(_engine_warm_one, engine, s)
+        log_ev('engine_warm_fam', ih=ih[:12], idx=idx)
+        fam_done += 1
 
 
 _NEXT_C: dict = {}          # sid -> ts del último pre-collect del ep siguiente
