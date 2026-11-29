@@ -9,6 +9,8 @@ en Linux iba como systemd user `stremio-proxy`).
 ```bash
 python3 -m unittest discover -s tests -t .  # ~1650 tests (~60s): unit+integration+security+contract+property+resilience+regression+performance+e2e
 python3 -m unittest discover -s tests/unit -t .       # solo unit (~5s)
+scripts/test-docker.sh [args unittest]      # suite en la imagen docker (host sin venv/orjson);
+                                             # instala freezegun+schemathesis en contenedor --rm
 scripts/stress_seeds.py --seeds N           # suite barajada por seed (expone orden→flakes)
 conflux.exe doctor [--json]                 # diagnóstico: config/puerto/addon/authkey/breakers
 conflux.exe status                          # resumen: versión, fuentes degradadas, breakers

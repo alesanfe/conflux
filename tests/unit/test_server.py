@@ -1664,16 +1664,24 @@ class TestBindAddr(unittest.TestCase):
     CONFLUX_BIND env > bind_host cfg > 127.0.0.1 (loopback seguro)."""
 
     def test_default_loopback(self):
+        import os
+        from unittest.mock import patch
         _, undo = cfg_swap(bind_host='127.0.0.1')
         try:
-            self.assertEqual(srv._bind_addr(), ('127.0.0.1', srv.PORT))
+            with patch.dict(os.environ) as env:         # la imagen docker fija
+                env.pop('CONFLUX_BIND', None)           # CONFLUX_BIND=0.0.0.0 y
+                self.assertEqual(srv._bind_addr(), ('127.0.0.1', srv.PORT))  # ganaría al cfg
         finally:
             undo()
 
     def test_cfg_bind_host(self):
+        import os
+        from unittest.mock import patch
         _, undo = cfg_swap(bind_host='0.0.0.0')
         try:
-            self.assertEqual(srv._bind_addr(), ('0.0.0.0', srv.PORT))
+            with patch.dict(os.environ) as env:
+                env.pop('CONFLUX_BIND', None)
+                self.assertEqual(srv._bind_addr(), ('0.0.0.0', srv.PORT))
         finally:
             undo()
 
