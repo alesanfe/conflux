@@ -251,6 +251,8 @@ def _display_t1(f):
         t1.append(f'💾 {f["size"]:.1f} GB')
     if f['codec']:
         t1.append(f'🎞 {f["codec"]}')
+    if f.get('espeed'):
+        t1.append(f'🚀 {f["espeed"] / 1e6:.1f} MB/s')
     return t1
 
 

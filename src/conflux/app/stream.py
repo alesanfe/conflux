@@ -590,14 +590,18 @@ def _lang_rows(rows):
             continue
         out, res, seeds, size, cached, f, short = r
         es = bool(pat.search(f.get('text', ''))) if ovr else f['es']
+        ih = out.get('infoHash') if isinstance(out, dict) else None
+        espd = _eng_alive_speed(ih)
         ds = f.get('_dsig')                  # sin sello = fila legacy: conservar
-        if es != f['es'] or (ds is not None and ds != dsig):
+        if es != f['es'] or (ds is not None and ds != dsig) \
+                or f.get('_espd', 0) != espd:
             f = dict(f)
             f['es'] = es
             f['_dsig'] = dsig
+            f['_espd'] = espd               # medición horneada en el patrón
+            f['espeed'] = espd              # badge 🚀 MB/s en _display_t1
             out = dict(out)
             out['name'], out['title'] = build_display(f, short)
-        ih = out.get('infoHash') if isinstance(out, dict) else None
         idx = f.get('indexer')
         if ih and idx:
             if len(_IH_IDX) > _IDX_CAP:
@@ -605,7 +609,7 @@ def _lang_rows(rows):
             _IH_IDX[ih.lower()] = idx        # el veredicto lo atribuye a la familia
         sc = seeds * _idx_factor(idx)        # familia muerta: seeds valen menos
         if ih and _eng_alive_ih(ih):
-            sc += _ENG_ALIVE_BONUS           # probado vivo: corona el tier
+            sc += _ENG_ALIVE_BONUS + min(int(espd / 1000), _ENG_SPEED_CAP)
         sc += 500 if es and _viable_stream(out, sc, cached) else 0
         rr.append((out, res, sc, size, cached, _qscore(f)))
     return rr
@@ -734,7 +738,7 @@ _WARM_TIMEOUT = 25
 
 # ---- veredicto engine (stats.json post-warm): swarm que el engine no sirve ----
 _ENG_DEAD: dict = {}          # ih -> ts — engine intentó y apenas mueve bytes
-_ENG_ALIVE: dict = {}         # ih -> ts — engine sirviendo (conns>2|speed>=200K)
+_ENG_ALIVE: dict = {}         # ih -> (ts, speed B/s) — engine sirviendo probado
 _ENG_DEAD_TTL = 1800          # 30min: los swarms reviven; un veredicto no condena
 _ENG_CHECK_S = 20             # espera post-warm antes de leer stats.json
 _ENG_MIN_TRIES = 10           # tries por debajo = engine aún arrancando: inconcluso
@@ -763,8 +767,18 @@ def _eng_dead_gone(ih):
 def _eng_alive_ih(ih):
     """¿Veredicto ALIVE vigente? Un ih probado sirviendo (conns>2 o >=200KB/s)
     merece coronar sobre 'seeds' declarados — el indexer miente, stats.json no."""
-    ts = _ENG_ALIVE.get(ih.lower() if isinstance(ih, str) else ih, 0)
+    e = _ENG_ALIVE.get(ih.lower() if isinstance(ih, str) else ih, 0)
+    ts = e[0] if isinstance(e, tuple) else e        # legacy: valor=ts suelto
     return bool(ts) and _st.CLOCK.time() - ts < _ENG_DEAD_TTL
+
+
+def _eng_alive_speed(ih):
+    """B/s medidos en el veredicto ALIVE vigente (0 sin medición fresca)."""
+    e = _ENG_ALIVE.get(ih.lower() if isinstance(ih, str) else ih)
+    if not e:
+        return 0
+    ts, sp = e if isinstance(e, tuple) else (e, 0)
+    return sp if _st.CLOCK.time() - ts < _ENG_DEAD_TTL else 0
 
 
 # ---- familia medida: veredictos agregados por indexer ----------------------
@@ -777,7 +791,8 @@ _FAM_PEND: dict = {}        # indexer -> ts de sonda familiar en vuelo
 _FAM_PEND_TTL = 300         # 5min: si el veredicto no llega, se re-sondea
 _IDX_CAP = 4000             # cota _IH_IDX (misma escala que _NORM_C)
 _IDX_TTL = 21600            # 6h: la memoria de familia caduca
-_ENG_ALIVE_BONUS = 2000     # ih probado vivo: corona dentro del tier viable
+_ENG_ALIVE_BONUS = 2000     # ih probado vivo: base de la corona viable
+_ENG_SPEED_CAP = 4000       # tope del extra por velocidad medida (KB/s)
 
 
 def _idx_verdict(ih, alive):
@@ -887,8 +902,8 @@ def _timer(delay, fn, *a):
     t.start()
 
 
-def _eng_mark_alive(ih):
-    _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
+def _eng_mark_alive(ih, speed=0):
+    _ENG_ALIVE[ih.lower()] = (_st.CLOCK.time(), speed or 0)
     _ENG_DEAD.pop(ih.lower(), None)
     _idx_verdict(ih, True)
 
@@ -896,7 +911,7 @@ def _eng_mark_alive(ih):
 def _eng_check_s1(engine, ih, fi):
     s1 = _eng_stats(engine, ih, fi)
     if _eng_alive(s1):
-        _eng_mark_alive(ih)
+        _eng_mark_alive(ih, s1[2])
         return
     _timer(_ENG_CHECK_S, _eng_check_s2, engine, ih, fi, s1)
 
@@ -904,7 +919,7 @@ def _eng_check_s1(engine, ih, fi):
 def _eng_check_s2(engine, ih, fi, s1):
     s2 = _eng_stats(engine, ih, fi)
     if _eng_alive(s2):
-        _eng_mark_alive(ih)
+        _eng_mark_alive(ih, s2[2])
         return
     tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)

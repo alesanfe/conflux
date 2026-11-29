@@ -2539,6 +2539,22 @@ class TestEngineVerdict(unittest.TestCase):
         out = S._rows_out([rutracker, nyaa])
         self.assertEqual(out[0]['infoHash'], self.IH)
 
+    def test_alive_speed_pesa_y_aparece_en_patron(self):
+        """La velocidad medida pesa (bonus proporcional a los B/s del
+        veredicto) y se hornea en el patrón: '🚀 X MB/s'. Caduca ->
+        desaparece la marca y baja el ih."""
+        slow = self._r(self.IH, 'Rutracker', 300)
+        fast = self._r('b' * 40, 'NyaaSi', 50)
+        S._ENG_ALIVE['b' * 40] = (time.time(), 3_800_000)       # 3.8MB/s medidos
+        out = S._rows_out([slow, fast])
+        self.assertEqual(out[0]['infoHash'], 'b' * 40)
+        self.assertIn('🚀 3.8 MB/s', out[0]['title'])
+        self.assertNotIn('🚀', out[1]['title'])
+        S._ENG_ALIVE['b' * 40] = (time.time() - 1801, 3_800_000)  # caduco
+        out = S._rows_out([slow, fast])
+        self.assertEqual(out[0]['infoHash'], self.IH)
+        self.assertNotIn('🚀', out[1]['title'])
+
     def test_media_url_inyecta_dht(self):
         """tr=dht:<ih> siempre — canal DHT de respaldo (los engines por URL
         no lo traen de serie); .local fuera (irresoluble, announce eterno);
