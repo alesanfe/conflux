@@ -702,13 +702,13 @@ def _engine_media_url(engine, s):
 
 
 def _engine_warm_one(engine, s):
-    """GET Range 0-0 al engine: precalienta announce+conexiones+metadata y
-    la primera pieza del stream top — cuando el usuario da a play el TTFB
-    es ~1-2s en vez de 5-15s. Coste: ~1 pieza de bajada por warm."""
+    """GET Range ~1MB al engine: precalienta announce+conexiones+metadata,
+    la cabecera del contenedor (moov) y las primeras piezas — al dar play
+    el TTFB es ~1-2s en vez de 5-15s. Coste: ~1MB de bajada por warm."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
     try:
         req = urllib.request.Request(_engine_media_url(engine, s),
-                                     headers={'Range': 'bytes=0-0'})
+                                     headers={'Range': 'bytes=0-1048575'})
         with urllib.request.urlopen(req, timeout=_WARM_TIMEOUT) as r:  # nosec B310 — url propia
             r.read(64)                                # fuerza metadata+pieza 0
         log_ev('engine_warm_ok', ih=ih[:12])
@@ -750,29 +750,69 @@ def _transcode_marks(streams):
         log_ev('engine_transcode', ih=s['infoHash'][:12])
 
 
+_WARM_TOP = 3               # torrents del top a precalentar (elección 1ª-3ª)
+
+
 def _engine_warm(streams):
-    """Encola el warm del primer torrent de la lista (el top ya está
-    ordenado por viabilidad). Dedup (ih,fi) 15min + en vuelo. Off:
-    engine_url vacío o engine_warm=false."""
+    """Encola el warm de los primeros _WARM_TOP torrents de la lista (ya
+    ordenada por viabilidad): si elige entre los primeros el play entra
+    caliente. Dedup (ih,fi) 15min + en vuelo. Off: engine_url vacío o
+    engine_warm=false."""
     engine = _engine_url()
     if not engine or not cfg._cfgget('engine_warm', True):
         return
     now = _st.CLOCK.time()
-    for s in streams[:8]:
+    done = 0
+    for s in streams[:_WARM_TOP * 4]:             # el top intercala http/usenet
+        if done >= _WARM_TOP:
+            break
         ih = s.get('infoHash')
         if not isinstance(ih, str) or len(ih) != 40:
             continue                                  # http/usenet: sin engine
         k = (ih.lower(), s.get('fileIdx', 0))
         if k in _WARM_PEND or now - _WARM_C.get(k, 0) < _WARM_TTL:
-            return                                    # ya caliente/en vuelo
+            continue                                  # ya caliente/en vuelo
         _WARM_C[k] = now
         _WARM_PEND.add(k)
         _POOL_BG.submit(_engine_warm_one, engine, s)
         log_ev('engine_warm', ih=ih[:12])
+        done += 1
+
+
+_NEXT_C: dict = {}          # sid -> ts del último pre-collect del ep siguiente
+
+
+def _next_ep_warm(stype, sid, pre):
+    """Maratón: lanza el collect+warm del episodio siguiente — al abrir
+    S:E+1 la lista sale del caché al instante y su top ya está caliente
+    (handle_stream corre su propio _engine_warm dentro). Dedup 15min por
+    sid. `pre` marca collect interno: no encadena E+2, E+3… Off con
+    engine_warm=false."""
+    if pre or stype != 'series' or not cfg._cfgget('engine_warm', True):
         return
+    m = re.fullmatch(r'(tt\d+):(\d+):(\d+)', sid)
+    if not m:
+        return
+    now = _st.CLOCK.time()
+    if now - _NEXT_C.get(sid, 0) < _WARM_TTL:
+        return
+    _NEXT_C[sid] = now
+    nxt = f"{m.group(1)}:{m.group(2)}:{int(m.group(3)) + 1}"
+    try:
+        _POOL_BG.submit(_next_ep_one, nxt)
+    except Exception:                               # noqa: BLE001 — pool cerrado
+        _NEXT_C.pop(sid, None)
 
 
-def handle_stream(stype, sid):
+def _next_ep_one(nxt):
+    try:
+        handle_stream('series', nxt, _pre=True)
+        log_ev('next_ep_warm', sid=nxt)
+    except Exception as e:                          # noqa: BLE001 — best-effort
+        log_ev('next_ep_err', sid=nxt, err=repr(e)[:80])
+
+
+def handle_stream(stype, sid, _pre=False):
     """GET /stream — agrega fuentes (pool), dedup, ordena, marca debrid y filtra urls muertas."""
     if sid.startswith('m3u:'):                              # canales M3U propios
         if not _M3U:
@@ -788,6 +828,7 @@ def handle_stream(stype, sid):
         _url_health(out)                           # veredicto muerto filtra también el caché
         _hash_health(out)                          # veredictos scrape: filtran también el caché
         _engine_warm(out)                          # precalienta el top en el engine
+        _next_ep_warm(stype, sid, _pre)            # maratón: ep+1 precaliente
         _transcode_marks(out)                      # audio hostil -> HLS del engine
         return {'streams': out}
     state = _ensure_collect(key)
@@ -807,6 +848,7 @@ def handle_stream(stype, sid):
     _url_health(out)                                         # HEAD async a streams http
     _hash_health(out)                                        # infoHash sin swarm ni hints fuera
     _engine_warm(out)                                        # precalienta el top en el engine
+    _next_ep_warm(stype, sid, _pre)                        # maratón: ep+1 precaliente
     _transcode_marks(out)                                    # audio hostil -> HLS del engine
     return {'streams': out}
 

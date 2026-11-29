@@ -2099,7 +2099,7 @@ class TestEngineWarm(unittest.TestCase):
             undo()
 
     def test_warm_one_pide_range_y_trackers(self):
-        """GET al engine lleva Range 0-0 + tr= de los trackers del stream."""
+        """GET al engine lleva Range ~1MB + tr= de los trackers del stream."""
         seen = {}
         class _R:
             def __enter__(self): return self
@@ -2112,10 +2112,51 @@ class TestEngineWarm(unittest.TestCase):
         s = self._tor()
         with mock.patch.object(S.urllib.request, 'urlopen', side_effect=_open):
             S._engine_warm_one('http://eng:8080', s)
-        self.assertEqual(seen['range'], 'bytes=0-0')
+        self.assertEqual(seen['range'], 'bytes=0-1048575')
         self.assertIn('/' + 'a' * 40 + '/0?', seen['url'])
         self.assertIn('tr=tracker%3A', seen['url'])
         self.assertNotIn(('a' * 40, 0), S._WARM_PEND)   # finally: desbloqueado
+
+    def test_warm_top3_torrents(self):
+        """STR-005b: cubre el top-3 de torrents — elegir 1ª-3ª entra caliente;
+        los http intercalados no cuentan."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S._POOL_BG, 'submit') as m:
+                S._engine_warm([{'url': 'http://x', 'name': 'h'},
+                                self._tor('a' * 40), self._tor('b' * 40),
+                                self._tor('c' * 40), self._tor('d' * 40)])
+                self.assertEqual(m.call_count, 3)
+        finally:
+            undo()
+
+    def test_next_ep_precollect_sin_cascada(self):
+        """Maratón: E -> pre-collect de E+1 con _pre=True (no encadena E+2);
+        dedup 15min por sid; solo series tt*."""
+        from tests import cfg_swap
+        S._NEXT_C.clear()
+        seen = []
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S._POOL_BG, 'submit') as m, \
+                    mock.patch.object(S, 'handle_stream',
+                                      side_effect=lambda *a, **k: seen.append((a, k))):
+                S._next_ep_warm('series', 'tt1:2:3', False)
+                S._next_ep_warm('series', 'tt1:2:3', False)     # dedup
+                m.assert_called_once()
+                fn, nxt = m.call_args.args
+                self.assertIs(fn, S._next_ep_one)
+                self.assertEqual(nxt, 'tt1:2:4')
+                fn(nxt)                                          # ejecuta
+                self.assertEqual(seen, [(('series', 'tt1:2:4'),
+                                         {'_pre': True})])
+                S._next_ep_warm('series', 'tt1:2:3', True)       # pre: off
+                S._next_ep_warm('movie', 'tt1:2:3', False)       # solo series
+                m.assert_called_once()
+        finally:
+            S._NEXT_C.clear()
+            undo()
 
 
 class TestTranscodeMarks(unittest.TestCase):
