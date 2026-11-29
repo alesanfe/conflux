@@ -49,6 +49,7 @@ soak-logs/
 .poster-health.json
 .url-health.json
 .metrics-history.json
+.served-cache.json
 conflux.update.json
 conflux.new.exe
 conflux-apply-update.ps1

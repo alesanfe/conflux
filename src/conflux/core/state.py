@@ -369,7 +369,7 @@ _rtime: dict = {}            # ruta -> (n, total_ms, max_ms) — latencia del se
 
 _rts: dict = {}            # ruta -> deque(ultimas 512 latencias) — histograma p50/p95/p99
 
-_SERVED: dict = {}            # fuente -> {'n': streams aportados, 'res': {res: n}, 'ewma': filas únicas/collect} — quién aporta de verdad
+_SERVED: dict = {}            # fuente -> {'n': streams, 'res': {res: n}, 'ewma': {stype: filas únicas/collect}} — quién aporta de verdad
 
 def _atomic_json(path, obj):
     """Escribe JSON de forma atómica y durable (CONFLUX-043): tmp en el mismo
@@ -448,6 +448,48 @@ def health_save(path, bad, ok, throttle=60, keep=None):
             'ok': {u: ts for u, ts in ok.items()
                    if isinstance(ts, (int, float)) and now - ts < keep},
         })
+    except Exception:
+        pass
+
+
+_SERVED_FILE = os.path.join(_ROOT, '.served-cache.json')
+
+
+def served_load():
+    """_SERVED del proceso anterior — el ewma de contribución sobrevive al
+    restart: el primer collect ya sabe qué fuentes no merecen espera en vez
+    de pagar el budget completo hasta medirlas. Entradas malformadas se
+    descartan: perder el ewma solo devuelve al comportamiento conservador."""
+    try:
+        if not os.path.exists(_SERVED_FILE):
+            return
+        with open(_SERVED_FILE, encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return
+        for n, v in data.items():
+            if isinstance(v, dict) and isinstance(v.get('n'), int):
+                _SERVED[n] = {'n': v['n'], 'res': v.get('res') or {},
+                              'ewma': v.get('ewma') or {}}
+    except Exception:
+        pass
+
+
+def served_save(throttle=120):
+    """Persiste _SERVED atómicamente con throttle — se llama por cada collect
+    y un save por collect haría churn en sids concurridos. Snapshot por
+    niveles: collects concurrentes mutan res/ewma mientras se vuelca —
+    cada dict() es atómico bajo GIL y el dump itera la copia."""
+    now = CLOCK.time()
+    if now - _HEALTH_SAVE.get(_SERVED_FILE, 0.0) < throttle:
+        return
+    _HEALTH_SAVE[_SERVED_FILE] = now
+    try:
+        snap = {n: {'n': v.get('n', 0), 'res': dict(v.get('res') or {}),
+                    'ewma': dict(v['ewma']) if isinstance(v.get('ewma'), dict)
+                            else v.get('ewma', 0)}
+                for n, v in dict(_SERVED).items() if isinstance(v, dict)}
+        _atomic_json(_SERVED_FILE, snap)
     except Exception:
         pass
 

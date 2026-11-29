@@ -1214,10 +1214,10 @@ class TestCollectInternals(unittest.TestCase):
                     self.assertTrue(state['done'].is_set())
 
         sv = dict(S._SERVED)
-        S._SERVED.update({'Newznab': {'n': 0, 'res': {}, 'ewma': 0},
-                          'Easynews': {'n': 0, 'res': {}, 'ewma': 50},
-                          'Torznab': {'n': 0, 'res': {}, 'ewma': 0},
-                          'Zilean': {'n': 0, 'res': {}, 'ewma': 0}})
+        S._SERVED.update({'Newznab': {'n': 0, 'res': {}, 'ewma': {'movie': 0}},
+                          'Easynews': {'n': 0, 'res': {}, 'ewma': 50},   # formato viejo: float
+                          'Torznab': {'n': 0, 'res': {}, 'ewma': {'movie': 0}},
+                          'Zilean': {'n': 0, 'res': {}, 'ewma': {'movie': 0}}})
         faketh = type('T', (), {'Timer': FT, 'Event': threading.Event,
                                 'Lock': threading.Lock, 'Thread': threading.Thread})
         try:

@@ -210,13 +210,19 @@ def _collect_sc(name, stype, sid):
     return name, ss, len(ss)
 
 
-def _worth_wait(pend):
+def _worth_wait(pend, stype):
     """¿Merece la pena esperar a lo pendiente? Solo si alguna fuente aún sin
-    responder aporta históricamente filas únicas (ewma en _SERVED). Las que
-    nunca aportan (muertas, siempre-duplicadas, cold-start lento) no detienen
-    el release — sus filas caen igualmente al caché para la siguiente vista."""
-    return any((_SERVED.get(nm) or {}).get('ewma', _WAIT_MIN_EWMA) >= _WAIT_MIN_EWMA
-               for nm in tuple(pend.values()))   # copia: el loop popea a la vez
+    responder aporta históricamente filas únicas en este tipo (ewma por stype
+    en _SERVED — una fuente movie-only no decae por collects de series).
+    Las que nunca aportan (muertas, siempre-duplicadas, cold-start lento) no
+    detienen el release — sus filas caen igualmente al caché para la
+    siguiente vista. Formato viejo (float global) se lee tal cual."""
+    for nm in tuple(pend.values()):           # copia: el loop popea a la vez
+        ew = (_SERVED.get(nm) or {}).get('ewma', _WAIT_MIN_EWMA)
+        e = ew.get(stype, _WAIT_MIN_EWMA) if isinstance(ew, dict) else ew
+        if e >= _WAIT_MIN_EWMA:
+            return True
+    return False
 
 
 def _collect(key, state):
@@ -240,7 +246,7 @@ def _collect(key, state):
         t0 = _st.CLOCK.time()
 
         def _early_done():                                     # ~1.2s: si solo cuelgan fuentes
-            if not _worth_wait(pend):                          # que no aportan, despertar —
+            if not _worth_wait(pend, stype):                   # que no aportan, despertar —
                 state['done'].set()                            # waiters ya tienen el grueso
         t = threading.Timer(_WORTH_T, _early_done)
         t.daemon = True
@@ -257,8 +263,11 @@ def _collect(key, state):
                 n0 = len(state['rows'])
                 _collect_merge(state, name, streams, checked=True)
                 added = len(state['rows']) - n0                 # valor real: filas únicas
-                sv = _SERVED.setdefault(name, {'n': 0, 'res': {}})
-                sv['ewma'] = round(0.7 * sv.get('ewma', added) + 0.3 * added, 1)
+                sv = _SERVED.setdefault(name, {'n': 0, 'res': {}, 'ewma': {}})
+                ew = sv.setdefault('ewma', {})                   # ewma por stype: un sid
+                if not isinstance(ew, dict):                     # de series no devalúa lo que
+                    ew = sv['ewma'] = {}                         # aporta la fuente en movies
+                ew[stype] = round(0.7 * ew.get(stype, added) + 0.3 * added, 1)
             if _st.CLOCK.time() - t0 >= _WORTH_T:              # aportante grande recién
                 _early_done()                                  # aterrizado -> soltar si queda paja
     finally:
@@ -277,6 +286,7 @@ def _collect(key, state):
             _cset(_cache, key, final)
             _inflight.pop(key, None)
         state['done'].set()          # despierta a handle_stream antes del budget
+        _st.served_save()            # ewma persistido: el próximo arranque ya sabe quién aporta
         log_ev('collect_done', sid=key[1], contrib=state['contrib'])
 
 
@@ -983,3 +993,4 @@ def _url_health(streams):
 
 
 _st.health_load(_URLH_PATH, _URL_BAD, _URL_OK)   # veredictos del proceso anterior
+_st.served_load()                                # ewma de contribución del proceso anterior
