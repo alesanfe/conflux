@@ -1036,14 +1036,21 @@ def _transcode_marks(streams):
 
 
 _WARM_TOP = 3               # torrents del top a precalentar (elección 1ª-3ª)
-_WARM_FAM = 5               # sondas extra: un rep por familia indexer sin medir
+_WARM_FAM = 2               # sondas extra: un rep por familia indexer sin medir
+_WARM_PEND_CAP = 6          # engines en vuelo -> saltan las sondas familiares
+                            # (la presión de announces reincide la sordera del
+                            # engine ~cada 15-20min; el top-warm se mantiene
+                            # siempre — es el que calienta el play real)
 
 
-def _engine_warm(streams):
+def _engine_warm(streams, fam=True):
     """Encola el warm de los primeros _WARM_TOP torrents de la lista (ya
     ordenada por viabilidad): si elige entre los primeros el play entra
     caliente. Además sonda un representante por familia indexer sin
     evidencia fresca (_IDX_V): su veredicto re-puntúa TODA la familia.
+    fam=False (collects internos de maratón) o >=_WARM_PEND_CAP engines
+    en vuelo -> solo el top-warm: cada engine creado anuncia a ~11
+    trackers cada 30s y la carga sostenida acelera la sordera global.
     Dedup (ih,fi) 15min + en vuelo. Off: engine_url vacío o
     engine_warm=false."""
     engine = _engine_url()
@@ -1067,6 +1074,8 @@ def _engine_warm(streams):
         _POOL_WARM.submit(_engine_warm_one, engine, s)   # pool propio: timeouts 25s no ahogan el BG
         log_ev('engine_warm', ih=ih[:12])
         done += 1
+    if not fam or len(_WARM_PEND) >= _WARM_PEND_CAP:
+        return                                     # presión acotada: solo top-warm
     fam_done = 0                                   # sonda por familia: medir
     fam_seen = set()                               # TODOS los indexers, no solo
     for s in streams:                              # los que toca el top-N
@@ -1151,7 +1160,7 @@ def handle_stream(stype, sid, _pre=False):
         _nntp_mark(out)                            # 'servers' efectivo por request
         _url_health(out)                           # veredicto muerto filtra también el caché
         _hash_health(out)                          # veredictos scrape: filtran también el caché
-        _engine_warm(out)                          # precalienta el top en el engine
+        _engine_warm(out, fam=not _pre)            # precalienta el top en el engine
         _next_ep_warm(stype, sid, _pre)            # maratón: ep+1 precaliente
         _transcode_marks(out)                      # audio hostil -> HLS del engine
         return {'streams': out}
@@ -1165,7 +1174,7 @@ def handle_stream(stype, sid, _pre=False):
         _nntp_mark(out)
         _url_health(out)                           # los veredictos malos filtran
         _hash_health(out)                          # también dentro del stale
-        _engine_warm(out)
+        _engine_warm(out, fam=not _pre)
         _next_ep_warm(stype, sid, _pre)
         _transcode_marks(out)
         return {'streams': out}
@@ -1185,7 +1194,7 @@ def handle_stream(stype, sid, _pre=False):
     _nntp_mark(out)                                          # 'servers' efectivo por request
     _url_health(out)                                         # HEAD async a streams http
     _hash_health(out)                                        # infoHash sin swarm ni hints fuera
-    _engine_warm(out)                                        # precalienta el top en el engine
+    _engine_warm(out, fam=not _pre)                        # precalienta el top en el engine
     _next_ep_warm(stype, sid, _pre)                        # maratón: ep+1 precaliente
     _transcode_marks(out)                                    # audio hostil -> HLS del engine
     return {'streams': out}

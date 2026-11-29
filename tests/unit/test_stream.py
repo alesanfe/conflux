@@ -2238,10 +2238,11 @@ class TestEngineWarm(unittest.TestCase):
                     self._tor('0' * 40, idx='FamF')]
             with mock.patch.object(S._POOL_WARM, 'submit') as m:
                 S._engine_warm(rows)
-                # top-3 (a,b,c) + sondas FamC/D/E/F (A y B ya calientes por top)
-                self.assertEqual(m.call_count, 3 + 4)
+                # top-3 (a,b,c) + sondas FamC/FamD (A y B ya calientes por
+                # top; _WARM_FAM=2 acota — FamE/FamF quedan para otro collect)
+                self.assertEqual(m.call_count, 3 + 2)
                 fam_ihs = {c.args[2]['infoHash'] for c in m.call_args_list[3:]}
-                self.assertEqual(fam_ihs, {'d' * 40, 'e' * 40, 'f' * 40, '0' * 40})
+                self.assertEqual(fam_ihs, {'d' * 40, 'e' * 40})
         finally:
             undo()
 
@@ -2306,6 +2307,39 @@ class TestEngineWarm(unittest.TestCase):
             with mock.patch.object(S._POOL_WARM, 'submit') as m:
                 S._engine_warm(rows)
                 self.assertEqual(m.call_count, 3 + S._WARM_FAM)
+        finally:
+            undo()
+
+    def test_warm_fam_false_solo_top(self):
+        """Collects internos (maratón _pre) llaman con fam=False: el top
+        calienta pero NO se lanzan sondas familiares — cada engine creado
+        anuncia a ~11 trackers cada 30s y la presión reincide la sordera."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            rows = [self._tor('a' * 40, idx='FamA'), self._tor('b' * 40, idx='FamB'),
+                    self._tor('c' * 40, idx='FamC'), self._tor('d' * 40, idx='FamD')]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows, fam=False)
+                self.assertEqual(m.call_count, 3)          # solo top-3
+            self.assertFalse(S._FAM_PEND)                  # ninguna sonda en vuelo
+        finally:
+            undo()
+
+    def test_warm_fam_cap_pendientes(self):
+        """Con >=_WARM_PEND_CAP engines en vuelo las sondas familiares se
+        saltan — autolimitación cuando el engine ya está creando swarms."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            for i in range(S._WARM_PEND_CAP):
+                S._WARM_PEND.add((f'{i:040x}', 0))        # simula warms en curso
+            rows = [self._tor('a' * 40, idx='FamA'), self._tor('b' * 40, idx='FamB'),
+                    self._tor('c' * 40, idx='FamC'), self._tor('d' * 40, idx='FamD')]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows)
+                self.assertEqual(m.call_count, 3)          # top sí, sondas no
+            self.assertFalse(S._FAM_PEND)
         finally:
             undo()
 

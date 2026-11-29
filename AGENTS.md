@@ -255,12 +255,17 @@ codificar la tupla discriminadora `(fuente, tipo, id)` — el cid es
   (Rutracker "300 seeds"→105KB/s) y `_ENG_ALIVE_BONUS` corona ih probados.
   Ambos entran en `_pipe_sig` → re-score al siguiente request.
   `_engine_warm` no solo calienta el top-N: sonda un representante por
-  familia indexer sin evidencia fresca (`_WARM_FAM`=5, `engine_warm_fam`) —
-  al abrir una peli/episodio se evalúan TODAS las familias presentes, no
-  solo las que toca el usuario. Y `_next_ep_warm` (maratón) pre-colecta una
-  ventana `_NEXT_DEPTH`=3 (E+1..E+3): cada collect corre su propio
-  warm+sondas, así los siguientes episodios ya llegan clasificados —
-  abrir un ep real desplaza la ventana (dedup 15min por sid origen).
+  familia indexer sin evidencia fresca (`_WARM_FAM`=2, `engine_warm_fam`) —
+  al abrir una peli/episodio se van evaluando las familias presentes, no
+  solo las que toca el usuario. Acotado por presión: cada engine anuncia
+  a ~11 trackers cada 30s y la carga sostenida reincide la sordera global
+  del engine (~15-20min, observado 2026-11-29) — por eso las sondas NO
+  corren en collects internos (`fam=False` cuando `_pre`) y se saltan
+  con >=`_WARM_PEND_CAP`=6 engines en vuelo. Y `_next_ep_warm` (maratón)
+  pre-colecta una ventana `_NEXT_DEPTH`=3 (E+1..E+3): cada collect corre
+  su top-warm (las sondas familiares las hace el request del usuario), así
+  los siguientes episodios ya llegan con el top caliente — abrir un ep
+  real desplaza la ventana (dedup 15min por sid origen).
 
 ## Decisiones vigentes
 
