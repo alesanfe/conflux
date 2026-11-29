@@ -2249,11 +2249,15 @@ class TestEngineVerdict(unittest.TestCase):
 
     def setUp(self):
         self._d, self._a = dict(S._ENG_DEAD), dict(S._ENG_ALIVE)
+        self._i, self._v = dict(S._IH_IDX), dict(S._IDX_V)
         S._ENG_DEAD.clear(); S._ENG_ALIVE.clear()
+        S._IH_IDX.clear(); S._IDX_V.clear()
 
     def tearDown(self):
         S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._d)
         S._ENG_ALIVE.clear(); S._ENG_ALIVE.update(self._a)
+        S._IH_IDX.clear(); S._IH_IDX.update(self._i)
+        S._IDX_V.clear(); S._IDX_V.update(self._v)
 
     def _check(self, *samples, ctl=True):
         with mock.patch.object(S, '_ENG_CHECK_S', 0), \
@@ -2396,6 +2400,46 @@ class TestEngineVerdict(unittest.TestCase):
         s1 = S._pipe_sig()
         S._ENG_DEAD[self.IH] = time.time()
         self.assertNotEqual(s1, S._pipe_sig())
+
+    def _r(self, ih, indexer_txt, seeds):
+        return S.norm_stream({'name': 'n', 'infoHash': ih,
+                              'title': f'F.1080p.WEB-DL ⚙️ {indexer_txt} {seeds}seeds'},
+                             't')
+
+    def test_idx_factor_familia_muerta_penaliza(self):
+        """Los verdicts DEAD de un indexer penalizan los seeds declarados de
+        TODA su familia (prior aprendido: Rutracker jura 300 -> engine 45KB/s)
+        — el ih ni siquiera necesita haberse calentado todavía."""
+        rutracker, nyaa = self._r(self.IH, 'Rutracker', 300), \
+            self._r('b' * 40, 'NyaaSi', 150)
+        rows = [rutracker, nyaa]
+        out = S._rows_out(rows)
+        self.assertEqual(out[0]['infoHash'], self.IH)          # 300 > 150: corona
+        idx = rutracker[5]['indexer']
+        self.assertEqual(S._idx_factor(idx), 1.0)              # sin evidencia
+        S._IH_IDX[self.IH] = idx
+        S._idx_verdict(self.IH, False)
+        S._idx_verdict(self.IH, False)
+        self.assertLess(S._idx_factor(idx), 0.5)               # 1/3 ≈ 0.33
+        out = S._rows_out(rows)
+        self.assertEqual(out[0]['infoHash'], 'b' * 40)         # 300*0.33 < 150
+        # evidencia empatada o caduca: sin penalización
+        S._idx_verdict(self.IH, True); S._idx_verdict(self.IH, True)
+        self.assertEqual(S._idx_factor(idx), 1.0)
+        S._IDX_V[idx][2] = time.time() - S._IDX_TTL - 1
+        self.assertEqual(S._idx_factor(idx), 1.0)
+
+    def test_alive_bonus_corona(self):
+        """ih con veredicto ALIVE probado corona sobre 'seeds' declarados
+        mayores sin probar — el indexer miente, stats.json no."""
+        rutracker, nyaa = self._r(self.IH, 'Rutracker', 300), \
+            self._r('b' * 40, 'NyaaSi', 150)
+        S._ENG_ALIVE['b' * 40] = time.time()
+        out = S._rows_out([rutracker, nyaa])
+        self.assertEqual(out[0]['infoHash'], 'b' * 40)
+        S._ENG_ALIVE['b' * 40] = time.time() - 1801            # veredicto caduco
+        out = S._rows_out([rutracker, nyaa])
+        self.assertEqual(out[0]['infoHash'], self.IH)
 
     def test_media_url_inyecta_dht(self):
         """tr=dht:<ih> siempre — canal DHT de respaldo (los engines por URL

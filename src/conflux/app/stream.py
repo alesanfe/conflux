@@ -597,10 +597,17 @@ def _lang_rows(rows):
             f['_dsig'] = dsig
             out = dict(out)
             out['name'], out['title'] = build_display(f, short)
-        rr.append((out, res,
-                   seeds + (500 if es and _viable_stream(out, seeds, cached)
-                            else 0),
-                   size, cached, _qscore(f)))
+        ih = out.get('infoHash') if isinstance(out, dict) else None
+        idx = f.get('indexer')
+        if ih and idx:
+            if len(_IH_IDX) > _IDX_CAP:
+                _IH_IDX.clear()
+            _IH_IDX[ih.lower()] = idx        # el veredicto lo atribuye a la familia
+        sc = seeds * _idx_factor(idx)        # familia muerta: seeds valen menos
+        if ih and _eng_alive_ih(ih):
+            sc += _ENG_ALIVE_BONUS           # probado vivo: corona el tier
+        sc += 500 if es and _viable_stream(out, sc, cached) else 0
+        rr.append((out, res, sc, size, cached, _qscore(f)))
     return rr
 
 
@@ -672,10 +679,11 @@ def _pipe_sig():
         bool((_pcfg() or {}).get('parental', cfg.CFG.get('parental'))),
         cfg._cfgget('stream_max_gb', 0) or 0,
         bool(cfg._cfgget('stream_light', True)),
-        tuple(sorted(_ENG_DEAD)),      # veredictos: un ih muerto nuevo
-        *_disp_sig(),                  # cambia la lista filtrada — sin él el
-    )                                   # memo serviría el ih muerto hasta el
-                                        # próximo collect
+        tuple(sorted(_ENG_DEAD)),      # veredictos: un ih muerto/vivo nuevo
+        tuple(sorted(_ENG_ALIVE)),     # cambia filtrado y score — sin ellos el
+        tuple(sorted((k, tuple(v)) for k, v in _IDX_V.items())),
+        *_disp_sig(),                  # memo serviría score/lista stale hasta
+    )                                   # el próximo collect
 
 
 def _rows_pipe(rows, key):
@@ -750,6 +758,48 @@ def _eng_dead_gone(ih):
     repick cada episodio). El veredicto ya exige dos muestras reales contra
     el engine; un falso positivo solo oculta el ih por TTL (30min)."""
     return _eng_dead(ih)
+
+
+def _eng_alive_ih(ih):
+    """¿Veredicto ALIVE vigente? Un ih probado sirviendo (conns>2 o >=200KB/s)
+    merece coronar sobre 'seeds' declarados — el indexer miente, stats.json no."""
+    ts = _ENG_ALIVE.get(ih.lower() if isinstance(ih, str) else ih, 0)
+    return bool(ts) and _st.CLOCK.time() - ts < _ENG_DEAD_TTL
+
+
+# ---- familia medida: veredictos agregados por indexer ----------------------
+# El ih cambia por torrent; el indexer repite (Rutracker/NyaaSi/…). Si los
+# torrents de una familia mueren en el engine de forma sistemática, sus
+# 'seeds' declarados valen menos en el orden — prior aprendido antes del warm.
+_IH_IDX: dict = {}          # ih -> indexer (aprendido en _lang_rows)
+_IDX_V: dict = {}           # indexer -> [alive, dead, ts]
+_IDX_CAP = 4000             # cota _IH_IDX (misma escala que _NORM_C)
+_IDX_TTL = 21600            # 6h: la memoria de familia caduca
+_ENG_ALIVE_BONUS = 2000     # ih probado vivo: corona dentro del tier viable
+
+
+def _idx_verdict(ih, alive):
+    """Atribuye el veredicto del ih a su indexer (si se conoce)."""
+    idx = _IH_IDX.get(ih.lower() if isinstance(ih, str) else ih)
+    if not idx:
+        return
+    if len(_IDX_V) > 500:
+        for k in sorted(_IDX_V, key=lambda x: _IDX_V[x][2])[:250]:
+            _IDX_V.pop(k, None)
+    v = _IDX_V.setdefault(idx, [0, 0, 0])
+    v[0 if alive else 1] += 1
+    v[2] = _st.CLOCK.time()
+
+
+def _idx_factor(idx):
+    """Multiplicador de confianza por indexer (0-1]: verdicts agregados.
+    Familia con más muertes que vidas penaliza sus seeds declarados
+    (caso real: Rutracker jura 186 -> engine 45KB/s); sin evidencia o
+    evidencia empatada = 1.0. Caduca a _IDX_TTL — las familias se curan."""
+    v = _IDX_V.get(idx) if idx else None
+    if not v or _st.CLOCK.time() - v[2] > _IDX_TTL or not v[0] + v[1]:
+        return 1.0
+    return min(1.0, (v[0] + 1) / (v[1] + 1))
 
 
 def _eng_stats(engine, ih, fi):
@@ -827,12 +877,14 @@ def _eng_stats_check(engine, ih, fi):
     if _eng_alive(s1):
         _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
         _ENG_DEAD.pop(ih.lower(), None)
+        _idx_verdict(ih, True)
         return
     threading.Event().wait(_ENG_CHECK_S)
     s2 = _eng_stats(engine, ih, fi)
     if _eng_alive(s2):
         _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
         _ENG_DEAD.pop(ih.lower(), None)
+        _idx_verdict(ih, True)
         return
     tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
@@ -843,6 +895,7 @@ def _eng_stats_check(engine, ih, fi):
     if (tried or deaf) and delta < _ENG_MIN_DELTA:
         _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
         _ENG_ALIVE.pop(ih.lower(), None)
+        _idx_verdict(ih, False)
         log_ev('engine_dead', ih=ih[:12], delta=delta,
                tries=max(s1[1] if s1 else 0, s2[1] if s2 else 0))
 

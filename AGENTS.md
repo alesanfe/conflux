@@ -247,6 +247,13 @@ codificar la tupla discriminadora `(fuente, tipo, id)` — el cid es
   entran en `_pipe_sig` → el filtro aplica al siguiente request, no al próximo
   collect. `_engine_warm` salta ih muertos (no realimentar descubrimiento).
   TTL 30min (swarms reviven); solo en memoria (reboot de conflux = slate limpio).
+  La firma sorda exige `_eng_control_alive` (BBB probe): sordera global evicta
+  todo → inconcluso, no DEAD en masa. Los veredictos alimentan el orden:
+  `_IH_IDX` aprende ih→indexer (`f['indexer']`, del `⚙️ X` upstream) y
+  `_IDX_V` agrega alive/dead por familia (TTL 6h); `_idx_factor` =
+  min(1,(a+1)/(d+1)) penaliza los seeds declarados de familias que mueren
+  (Rutracker "300 seeds"→105KB/s) y `_ENG_ALIVE_BONUS` corona ih probados.
+  Ambos entran en `_pipe_sig` → re-score al siguiente request.
 
 ## Decisiones vigentes
 
