@@ -277,14 +277,18 @@ class TestConfigureCastBug(unittest.TestCase):
                    lambda c: self.assertEqual(c['nntp_port'], 1))
 
     def test_post_parcial_no_borra_ni_desactiva(self):
-        from conflux.core.state import CFG
-        def chk(c):
-            self.assertEqual(c.get('sources_disabled'), CFG.get('sources_disabled'))
-            self.assertEqual(c.get('m3u_path'), CFG.get('m3u_path'))
-        # POST solo con 'nntp_port': ni sources_disabled ni m3u_path/torznab cambian
-        self._save({'nntp_port': ['563']},
-                   lambda c: (self.assertEqual(c.get('sources_disabled'), []),
-                              self.assertNotEqual(c.get('m3u_path'), '') if CFG.get('m3u_path') else None))
+        # POST solo con 'nntp_port': ni sources_disabled ni m3u_path/torznab
+        # cambian — sembrar valores conocidos: la config viva del despliegue
+        # (sources_disabled propio) no debe contaminar el assert (mismo patrón
+        # que stream_sort: el test asume defaults que el config real no tiene).
+        from tests import cfg_swap
+        _, undo = cfg_swap(sources_disabled=['X'], m3u_path='/tmp/x.m3u')
+        try:
+            self._save({'nntp_port': ['563']},
+                       lambda c: (self.assertEqual(c.get('sources_disabled'), ['X']),
+                                  self.assertEqual(c.get('m3u_path'), '/tmp/x.m3u')))
+        finally:
+            undo()
 
 
 class TestSynthOrphansBug(unittest.TestCase):

@@ -7,7 +7,7 @@ import requests
 
 from conflux.core.cfg import _cfgget
 from conflux.core.state import CLOCK, as_dict, _cget, _cset, _public_base
-from conflux.domain.sources import _resolve_sid
+from conflux.domain.sources import _id_alias, _resolve_sid
 from conflux.infra.net import _session
 
 
@@ -17,6 +17,7 @@ _SUBS_C: dict = {}        # (stype,sid) -> subtitles — reabrir una ficha no de
 
 def _subs_query(stype, sid):
     """sid -> params OpenSubtitles (imdb + S:E si serie) o None."""
+    sid = _id_alias(stype, sid)                # imdb fantasma -> canónico (cfg)
     parts = sid.split(':')
     imdb = parts[0]
     if not imdb.startswith('tt'):

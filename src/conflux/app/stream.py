@@ -31,7 +31,7 @@ from conflux.core.state import (
     manifests,
 )
 from conflux.domain.lists import _M3U, _m3u_metas
-from conflux.domain.sources import _resolve_sid
+from conflux.domain.sources import _id_alias, _resolve_sid
 from conflux.domain.text import FLAGS, RANK, _ad_link, _disp_sig, _playable, _qscore, _skip_manifest, _spam, build_display, norm_stream
 from conflux.infra.debrid import _db_cfgs, _debrid_mark
 from conflux.infra.net import _session, fetch
@@ -850,6 +850,7 @@ def _next_ep_one(nxt):
 
 def handle_stream(stype, sid, _pre=False):
     """GET /stream — agrega fuentes (pool), dedup, ordena, marca debrid y filtra urls muertas."""
+    sid = _id_alias(stype, sid)                  # imdb fantasma -> canónico (cfg)
     if sid.startswith('m3u:'):                              # canales M3U propios
         if not _M3U:
             _m3u_metas()

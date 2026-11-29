@@ -62,6 +62,20 @@ class TestHandleStream(unittest.TestCase):
         self.assertEqual(S.handle_stream('movie', 'tt1'), {'streams': [{'name': 'x'}]})
         S._cache.clear()
 
+    def test_id_alias_reescribe_sid_antes_de_cache(self):
+        """id_alias: el sid fantasma se reescribe al canónico ANTES de la clave
+        de caché — un hit del id real se sirve aunque el cliente pida el malo."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(id_alias={'movie:ttMALO': 'ttBUENO'})
+        key = ('movie', 'ttBUENO', tuple(sorted(S._eff_disabled_for('movie'))))
+        st._cset(S._cache, key, [{'name': 'x'}])
+        try:
+            self.assertEqual(S.handle_stream('movie', 'ttMALO'),
+                             {'streams': [{'name': 'x'}]})
+        finally:
+            undo()
+            S._cache.clear()
+
     def test_cache_hit_filtra_urls_muertas(self):
         """El path cacheado también pasa _url_health: una url confirmada muerta
         no se sirve aunque la fila siga en _cache (antes solo filtraba el

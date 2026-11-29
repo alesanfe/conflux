@@ -4,6 +4,7 @@
 import json
 from contextlib import suppress
 
+from conflux.core.cfg import _cfgget
 from conflux.core.state import (
     CLOCK,
     _MF_CACHE,
@@ -135,6 +136,7 @@ def _abs_ep(ep, vs):
 def _resolve_sid(stype, sid):
     """kitsu:7442:1:1 -> tt2560140:1:1 — las fuentes entienden imdb, no kitsu/mal.
     Formato episodio-absoluto (kitsu:49847:2) -> mapeado a :S:E vía videos del meta."""
+    sid = _id_alias(stype, sid)               # id fantasma -> canónico (cfg)
     pref = sid.split(':', 1)[0]
     if pref not in _PREFIX_SRC or ':' not in sid:
         return sid                                    # bare 'kitsu': sin base_id
@@ -145,3 +147,29 @@ def _resolve_sid(stype, sid):
     if not imdb:
         return sid
     return imdb + _abs_ep(ep, vs)
+
+
+def _id_alias(stype, sid):
+    """id conocido-malo -> canónico (cfg 'id_alias'). Un catálogo externo puede
+    emitir un imdb duplicado/fantasma (p.ej. el de un episodio de otra serie):
+    remapearlo en la entrada arregla meta+stream sin tocar el upstream.
+    Claves: '<sid>' exacto, '<base>' (se conserva el sufijo :S:E / :ep), y con
+    prefijo '<stype>:' delante en ambas formas (p.ej. 'series:tt1' solo aplica
+    a series). La base de un id prefijado es 'pref:id' ('kitsu:48649:1' ->
+    'kitsu:48649'); la de un tt es el propio tt ('tt1:2:1' -> 'tt1')."""
+    amap = _cfgget('id_alias') or {}
+    if not amap:
+        return sid
+    tgt = amap.get(f'{stype}:{sid}') or amap.get(sid)
+    if tgt:
+        return tgt
+    pref, _, rest = sid.partition(':')
+    if pref in _PREFIX_SRC and rest:
+        bid, _, ep = rest.partition(':')
+        base = f'{pref}:{bid}'
+    else:
+        base, ep = pref, rest
+    tgt = amap.get(f'{stype}:{base}') or amap.get(base)
+    if not tgt:
+        return sid
+    return f'{tgt}:{ep}' if ep else tgt

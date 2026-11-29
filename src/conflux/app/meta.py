@@ -9,7 +9,7 @@ from conflux.app.stream import _eff_disabled_for, _ensure_collect
 from conflux.core.cfg import _cfgget
 from conflux.core.state import _POOL, SOURCES, _cget, _cset, _cstale, _meta_c, manifests
 from conflux.domain.metafix import _fix_metas, _posters_view, _rpdb
-from conflux.domain.sources import res_of, res_types
+from conflux.domain.sources import _id_alias, res_of, res_types
 from conflux.infra.net import fetch
 
 
@@ -58,6 +58,7 @@ def _meta_tv(mid):
 
 def handle_meta(stype, mid):
     """GET /meta — meta canónico + enrichment (wikidata, imdb, yt) con stale fallback."""
+    mid = _id_alias(stype, mid)                  # imdb fantasma -> canónico (cfg)
     if mid.startswith('m3u:'):
         return _meta_tv(mid)
     key = (stype, mid)

@@ -72,6 +72,55 @@ class TestResolveSid(unittest.TestCase):
             _sources.fetch = _net.fetch = orig
 
 
+class TestIdAlias(unittest.TestCase):
+    """_id_alias: ids conocidos-malos -> canónico (imdb fantasma/duplicado que
+    un catálogo externo emitió). Se aplica en la entrada de stream/meta."""
+    def _cfg(self, amap):
+        from tests import cfg_swap
+        self._old, self._undo = cfg_swap(id_alias=amap)
+        self.addCleanup(self._undo)
+
+    def test_base_tt_conserva_episodio(self):
+        self._cfg({'series:tt1': 'tt2'})
+        self.assertEqual(_sources._id_alias('series', 'tt1:2:1'), 'tt2:2:1')
+        self.assertEqual(_sources._id_alias('series', 'tt1'), 'tt2')
+
+    def test_scoped_no_afecta_otro_stype(self):
+        """'series:tt1' solo repara series — el tt como movie queda intacto
+        (un episodio ajeno puede ser legit movie en otro contexto)."""
+        self._cfg({'series:tt1': 'tt2'})
+        self.assertEqual(_sources._id_alias('movie', 'tt1:1'), 'tt1:1')
+        self.assertEqual(_sources._id_alias('movie', 'tt1'), 'tt1')
+
+    def test_clave_bare_aplica_todo_stype(self):
+        self._cfg({'tt1': 'tt2'})
+        self.assertEqual(_sources._id_alias('movie', 'tt1'), 'tt2')
+        self.assertEqual(_sources._id_alias('series', 'tt1:5:5'), 'tt2:5:5')
+
+    def test_sid_exacto_reemplaza_entero(self):
+        """Clave con episodio incluido -> el valor sustituye TODO el sid."""
+        self._cfg({'tt1:9:9': 'tt2:1:1'})
+        self.assertEqual(_sources._id_alias('series', 'tt1:9:9'), 'tt2:1:1')
+        self.assertEqual(_sources._id_alias('series', 'tt1:9:8'), 'tt1:9:8')
+
+    def test_prefijado_base_pref_id(self):
+        """'kitsu:48649' como clave mapea 'kitsu:48649:1' -> 'tt2:1'
+        (la base de un id prefijado es 'pref:id', no 'pref')."""
+        self._cfg({'kitsu:48649': 'tt2'})
+        self.assertEqual(_sources._id_alias('series', 'kitsu:48649:1'), 'tt2:1')
+
+    def test_sin_mapa_o_sin_match_intacto(self):
+        from tests import cfg_swap
+        _, undo = cfg_swap(id_alias={})
+        try:
+            self.assertEqual(_sources._id_alias('series', 'tt1:2:1'), 'tt1:2:1')
+        finally:
+            undo()
+        self._cfg({'tt9': 'tt8'})
+        self.assertEqual(_sources._id_alias('series', 'tt1:2:1'), 'tt1:2:1')
+        self.assertEqual(_sources._id_alias('series', 'kitsu'), 'kitsu')
+
+
 if __name__ == '__main__':
     unittest.main()
 

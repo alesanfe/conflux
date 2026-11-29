@@ -23,8 +23,12 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'scripts'))
-import installer  # noqa: E402
-import install_addon  # noqa: E402
+try:
+    import installer  # noqa: E402
+    import install_addon  # noqa: E402
+    _INSTALLER_OK = True
+except (ImportError, SystemExit):          # libtk ausente -> sys.exit en installer
+    _INSTALLER_OK = False
 
 PROXY = 'http://127.0.0.1:9700'
 LNK = os.path.join(os.environ.get('APPDATA', ''),
@@ -54,6 +58,7 @@ def _wait_down(secs=20):
     return False
 
 
+@unittest.skipUnless(_INSTALLER_OK, 'scripts/installer no importable (tkinter ausente)')
 @unittest.skipUnless(os.environ.get('CONFLUX_INSTALL_E2E'),
                      'install e2e muta la máquina — CONFLUX_INSTALL_E2E=1')
 @unittest.skipUnless(sys.platform == 'win32', 'autostart/proxy: rutas win32')

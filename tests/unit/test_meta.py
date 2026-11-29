@@ -80,6 +80,20 @@ class TestHandleMeta(unittest.TestCase):
         self.assertEqual(M.handle_meta('movie', 'tt1'), {'meta': {'id': 'tt1'}})
         st._meta_c.clear()
 
+    def test_id_alias_reescribe_mid_antes_de_cache(self):
+        """id_alias: la ficha del id fantasma se sirve del caché del canónico —
+        el meta emitido lleva el id real y el stream posterior ya llega bien."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(id_alias={'series:ttMALO': 'ttBUENO'})
+        key = ('series', 'ttBUENO')
+        st._meta_c[key] = (__import__('time').time(), {'meta': {'id': 'ttBUENO'}})
+        try:
+            self.assertEqual(M.handle_meta('series', 'ttMALO'),
+                             {'meta': {'id': 'ttBUENO'}})
+        finally:
+            undo()
+            st._meta_c.clear()
+
     def test_prefetch_on_llama_collect(self):
         from tests import patch_fetch
         restore = patch_fetch(lambda u, t=8: None)  # hermetico: sin red real
