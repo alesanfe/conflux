@@ -2177,3 +2177,27 @@ class TestTranscodeMarks(unittest.TestCase):
         s = {'infoHash': 'a' * 40, 'title': 'DD+', 'name': 'x'}
         S._transcode_marks([s])                          # engine_url vacío
         self.assertNotIn('url', s)
+
+    def test_marks_multi_solo_con_knob(self):
+        """engine_transcode_multi: dual/multi-audio también por HLS —
+        el player expone el selector de pistas (STR-007b)."""
+        from tests import cfg_swap
+        base = {'name': 'x 🔊 Dual', 'title': 'AAC', 'infoHash': 'a' * 40}
+        _, undo = cfg_swap(engine_url='http://eng:8080',
+                           public_base='https://x')
+        try:
+            out = [dict(base)]
+            S._transcode_marks(out)
+            self.assertNotIn('url', out[0])              # knob off: no toca
+        finally:
+            undo()
+        _, undo = cfg_swap(engine_url='http://eng:8080',
+                           public_base='https://x',
+                           engine_transcode_multi=True)
+        try:
+            out = [dict(base)]
+            S._transcode_marks(out)
+            self.assertIn('/hlsv2/', out[0]['url'])
+            self.assertEqual(out[0]['infoHash'], 'a' * 40)
+        finally:
+            undo()

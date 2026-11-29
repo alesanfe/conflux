@@ -31,7 +31,7 @@ from conflux.core.state import (
 )
 from conflux.domain.lists import _M3U, _m3u_metas
 from conflux.domain.sources import _resolve_sid
-from conflux.domain.text import RANK, _ad_link, _disp_sig, _playable, _qscore, _skip_manifest, _spam, build_display, norm_stream
+from conflux.domain.text import FLAGS, RANK, _ad_link, _disp_sig, _playable, _qscore, _skip_manifest, _spam, build_display, norm_stream
 from conflux.infra.debrid import _db_cfgs, _debrid_mark
 from conflux.infra.net import _session, fetch
 from conflux.infra.easynews import _easynews
@@ -426,6 +426,19 @@ def _audio_hostil(out):
         (out.get('title') or '') + ' ' + (out.get('name') or '')))
 
 
+_MULTI_AUDIO = re.compile(r'\b(Multi|Dual)\b', re.I)
+
+
+def _audio_multi(out):
+    """Más de una pista de audio (Dual/Multi o ≥2 flags de idioma en la
+    línea 🔊). Por transcode el player expone el selector de pistas —
+    en reproducción directa el navegador solo oye la pista por defecto."""
+    if not isinstance(out, dict):
+        return False
+    nm = out.get('name') or ''
+    return bool(_MULTI_AUDIO.search(nm)) or len(FLAGS.findall(nm)) >= 2
+
+
 def _transcode_on():
     """Transcode de audio hostil via engine /hlsv2 — requiere engine_url
     (interna, la resuelve el engine como mediaURL) y una base pública
@@ -717,10 +730,12 @@ def _transcode_marks(streams):
     sí es web-ready. Dict copiado: el caché comparte filas."""
     if not _transcode_on():
         return
+    multi = bool(cfg._cfgget('engine_transcode_multi', False))
     engine, pub = _engine_url(), _st._public_base()
     for i, s in enumerate(streams):
         if not (isinstance(s, dict) and s.get('infoHash')
-                and _audio_hostil(s)):
+                and (_audio_hostil(s)
+                     or (multi and _audio_multi(s)))):
             continue
         media = urllib.parse.quote(_engine_media_url(engine, s), safe='')
         s2 = dict(s)

@@ -69,7 +69,9 @@ def _csv_list(form, k):
 
 
 _CFG_BOOL = ('stream_prefetch', 'debrid_proxy', 'parental', 'mediafusion',
-             'torrent_health', 'nntp_ssl')            # hidden 0 + checkbox 1 -> último gana
+             'torrent_health', 'nntp_ssl',
+             'engine_warm', 'engine_transcode', 'engine_transcode_multi')
+                                                    # hidden 0 + checkbox 1 -> último gana
 _CFG_TEXT = ('torznab_url', 'zilean_url', 'newznab_url', 'catalog_lists',
              'opensubtitles_key', 'opensubtitles_user', 'epg_url', 'stream_format',
              'easynews_user', 'nntp_host', 'nntp_user', 'sabnzbd_url')
@@ -295,6 +297,17 @@ def _tuners_html(langs):
             f"<input type='checkbox' name='torrent_health' value='1'"
             f"{' checked' if CFG.get('torrent_health', True) else ''} style='width:auto'>"
             f" <span class='dim'>(scrape de trackers: fuera infoHash con 0 seeds y sin hints — swarms inalcanzables)</span></p>"
+            f"<p>Engine P2P <span class='dim'>(stremio-server interno — /hlsv2 + warm)</span><br>"
+            f"precalentar top <input type='hidden' name='engine_warm' value='0'>"
+            f"<input type='checkbox' name='engine_warm' value='1'"
+            f"{' checked' if CFG.get('engine_warm', True) else ''} style='width:auto'> · "
+            f"transcode audio hostil <input type='hidden' name='engine_transcode' value='0'>"
+            f"<input type='checkbox' name='engine_transcode' value='1'"
+            f"{' checked' if CFG.get('engine_transcode', True) else ''} style='width:auto'> · "
+            f"transcode dual/multi <input type='hidden' name='engine_transcode_multi' value='0'>"
+            f"<input type='checkbox' name='engine_transcode_multi' value='1'"
+            f"{' checked' if CFG.get('engine_transcode_multi') else ''} style='width:auto'>"
+            f" <span class='dim'>(selector de pistas vía HLS — cuesta CPU de la Pi al reproducir)</span></p>"
             f"<p>Scrapers directos <span class='dim'>(indexers públicos sin addon, coma:"
             f" yts,eztv,nyaa,tpb — vacío = off)</span><br>"
             f"<input name='scrapers' value='{_h(','.join(CFG.get('scrapers') or []))}' placeholder='yts,eztv,nyaa,tpb'>"

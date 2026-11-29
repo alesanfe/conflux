@@ -321,7 +321,7 @@ _CFG_DEFAULTS = {'m3u_path': '', 'debrid_provider': '', 'debrid_key': '',
                  'auto_update': False, 'update_channel': 'stable',
                  'stream_light': True, 'iptv_health': True,
                  'engine_url': '', 'engine_warm': True,
-                 'engine_transcode': True}
+                 'engine_transcode': True, 'engine_transcode_multi': False}
 
 CFG: dict[str, Any] = dict(_CFG_DEFAULTS)
 
