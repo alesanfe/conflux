@@ -117,7 +117,7 @@ class TestQScore(unittest.TestCase):
 
     def test_hdr_codec_audio_puntuan(self):
         rr = S._rows_out([self._row('F.2024.1080p.WEB-DL.x264.AAC 50seeds'),
-                          self._row('F.2024.1080p.WEB-DL.H265.DV.Atmos 50seeds')])
+                          self._row('F.2024.1080p.WEB-DL.H265.DV.AAC 50seeds')])
         self.assertIn('DV', rr[0]['name'])           # hdr va en la línea de nombre
 
     def test_cached_sigue_ganando(self):
@@ -1425,10 +1425,11 @@ class TestScoringContrato(unittest.TestCase):
         f = {'es': True}
         r = ('out', '1080P', 7, 2.0, 1, f, 's')
         k = S._rowkey(r)
-        self.assertEqual(k[0], -RANK['1080P'])
-        self.assertEqual(k[1], -1)                     # cached
-        self.assertEqual(k[3], -(7 + 500))             # seeds + es boost
-        self.assertEqual(k[4], (0, -2.0))              # size: (banda, -gb)
+        self.assertFalse(k[0])                         # no-dict 'out' -> viable
+        self.assertEqual(k[1], -RANK['1080P'])
+        self.assertEqual(k[2], -1)                     # cached
+        self.assertEqual(k[4], -(7 + 500))             # seeds + es boost
+        self.assertEqual(k[5], (0, -2.0))              # size: (banda, -gb)
 
     def test_viable_stream(self):
         """STR-004: inviable = torrent con <_MIN_SEEDS (medido: TTFB>50s)."""
@@ -1439,6 +1440,30 @@ class TestScoringContrato(unittest.TestCase):
         self.assertFalse(S._viable_stream(ih, 9))
         self.assertTrue(S._viable_stream(ih, 10))                      # umbral
         self.assertTrue(S._viable_stream(ih, 500))
+
+    def test_audio_hostil(self):
+        """STR-006: audio que el web player no decodifica = inviable.
+        El título sin codec (desconocido) NO penaliza."""
+        for t in ['🔊 🇬🇧 · DD+', '🔊 DD+', '🔊 🇷🇺 · FLAC', 'EAC3',
+                  'DTS-HD MA 5.1', 'TrueHD Atmos', '🔊 AC3 5.1']:
+            s = {'infoHash': 'a' * 40, 'title': t}
+            self.assertFalse(S._viable_stream(s, 500), t)
+        for t in ['🔊 🇯🇵 · AAC', '🔊 AAC 2.0', '🔊 🇬🇧', '', None]:
+            s = {'infoHash': 'a' * 40, 'title': t}
+            self.assertTrue(S._viable_stream(s, 500), t)
+
+    def test_boost_no_rescata_audio_hostil(self):
+        """AAC 89-seeds vence a DD+ 514-seeds: el mudo no corona."""
+        from tests import cfg_swap
+        rows = [({'name': 'dd', 'title': '🔊 🇬🇧 · DD+', 'infoHash': 'a' * 40},
+                 '1080P', 514, 1.0, 0, {'es': False}, 's'),
+                ({'name': 'aac', 'title': '🔊 🇯🇵 · AAC', 'infoHash': 'b' * 40},
+                 '1080P', 89, 1.0, 0, {'es': False}, 's')]
+        _, undo = cfg_swap(stream_sort=['seeds'])
+        try:
+            self.assertEqual(S._rows_out(rows)[0]['name'], 'aac')
+        finally:
+            undo()
 
     def test_boost_no_rescata_muerto(self):
         """ES con 3 seeds NO recibe +500: un EN sano le gana en seeds-sort."""
@@ -1727,7 +1752,7 @@ class TestContratoFino(unittest.TestCase):
         """len(r)>5 -> r[5] para _qscore (guarda defensiva: <5 rompe en seeds antes)."""
         k = S._rowkey(('out', '1080P', 7, 2.0, 1, {'es': False}))
         self.assertIsInstance(k, tuple)
-        self.assertEqual(len(k), 5)
+        self.assertEqual(len(k), 6)
 
     def test_url_todo_borde_1800(self):
         now = time.time()
@@ -1922,8 +1947,8 @@ class TestRowkeyMut(unittest.TestCase):
         from conflux.domain.text import _qscore
         f = {'codec': 'X265', 'es': False}   # 'es' lo exige _seed_score
         k = S._rowkey(('out', '1080P', 7, 2.0, 1, f))
-        self.assertEqual(k[2], -_qscore(f))
-        self.assertNotEqual(k[2], 0)
+        self.assertEqual(k[3], -_qscore(f))
+        self.assertNotEqual(k[3], 0)
 
 
 class TestCollectFinally(unittest.TestCase):

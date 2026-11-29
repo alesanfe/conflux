@@ -410,12 +410,29 @@ def _pref_text(out):
 _MIN_SEEDS = 10        # medido en vivo: <10 seeds = swarm no conectable
                        # (TTFB>50s); los reportados por tracker son optimistas
 
+# Audio que el reproductor WEB no decodifica (verificado: MKV DD+ → vídeo
+# sin sonido). El stack solo sirve la WebUI — un stream mudo es inviable
+# aquí: pierde boosts y cae bajo los de audio AAC/compatible. Codecs que
+# no aparecen en el título no se penalizan (desconocido != hostil).
+_AUDIO_BAD = re.compile(
+    r'\b(DDP?\+?|E-?AC-?3|AC-?3|DTS(-HD)?|TrueHD|Atmos|FLAC|PCM)\b', re.I)
+
+
+def _audio_hostil(out):
+    """Codec de audio que el player web no decodifica (DD+/AC3/DTS/…)."""
+    if not isinstance(out, dict):
+        return False
+    return bool(_AUDIO_BAD.search(
+        (out.get('title') or '') + ' ' + (out.get('name') or '')))
+
 
 def _viable_stream(out, seeds, cached=0):
     """¿Puede reproducirse? url/directo siempre (sin swarm); torrent solo si
     reporta ≥_MIN_SEEDS o está cached CON debrid configurado — el flag '☁️'
     de upstream sin debrid no implica copia cacheada real. Un stream
     inviable no recibe boosts (ES/preferred): no debe vencer a uno sano."""
+    if _audio_hostil(out):
+        return False                                    # audio indecodificable
     if not (isinstance(out, dict) and out.get('infoHash')):
         return True                                     # http/usenet: sin P2P
     return seeds >= _MIN_SEEDS or (bool(cached) and bool(_db_cfgs()))
@@ -482,11 +499,13 @@ def _sort_order():
 
 
 def _rowkey(r, pat=None):
-    """Orden: resolución > debrid-cached > calidad(rip/hdr/codec/audio) >
-    seeds(con boost es del global) > size (bandas: ligero > medio > enorme)."""
+    """Orden: viabilidad > resolución > debrid-cached > calidad >
+    seeds(con boost es del global) > size (bandas). Un inviable NUNCA
+    corona aunque tenga más seeds (STR-004/006)."""
     if pat is None:
         pat = _pref_pat()
-    return (-RANK.get(r[1], 0), -r[4], -_qscore(r[5] if len(r) > 5 else {}),
+    return (not _viable_stream(r[0], r[2], r[4]),
+            -RANK.get(r[1], 0), -r[4], -_qscore(r[5] if len(r) > 5 else {}),
             -_seed_score(r, pat), (_size_band(r[3]), -r[3]))
 
 
@@ -543,13 +562,14 @@ def _rows_out(rows):
     order = _sort_order()
     pat = _pref_pat()                                    # 1 vez por sort: antes por fila
     if order == _SORT_DEF:                               # caso común: key plana, sin dispatch
-        rr.sort(key=lambda r: (-RANK.get(r[1], 0), -r[4], -r[5],
+        rr.sort(key=lambda r: (not _viable_stream(r[0], r[2], r[4]),
+                               -RANK.get(r[1], 0), -r[4], -r[5],
                                -(r[2] + (_pref_hit(r[0], pat)
                                         if _viable_stream(r[0], r[2], r[4])
                                         else 0)),
                                (_size_band(r[3]), -r[3])))
     else:
-        rr.sort(key=lambda r: tuple(
+        rr.sort(key=lambda r: (not _viable_stream(r[0], r[2], r[4]),) + tuple(
             -(r[2] + (_pref_hit(r[0], pat)
                       if _viable_stream(r[0], r[2], r[4]) else 0))
             if o == 'seeds' else _SORT_FNS[o](r)
