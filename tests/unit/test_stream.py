@@ -2255,9 +2255,10 @@ class TestEngineVerdict(unittest.TestCase):
         S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._d)
         S._ENG_ALIVE.clear(); S._ENG_ALIVE.update(self._a)
 
-    def _check(self, *samples):
+    def _check(self, *samples, ctl=True):
         with mock.patch.object(S, '_ENG_CHECK_S', 0), \
-                mock.patch.object(S, '_eng_stats', side_effect=list(samples)):
+                mock.patch.object(S, '_eng_stats', side_effect=list(samples)), \
+                mock.patch.object(S, '_eng_control_alive', return_value=ctl):
             S._eng_stats_check('http://eng:8080', self.IH, 0)
 
     def test_dead_no_viable(self):
@@ -2284,10 +2285,15 @@ class TestEngineVerdict(unittest.TestCase):
     def test_check_sordo_muerto(self):
         """Anunció a sus trackers y ninguno devolvió peers (sordo / swarm
         vacío — caso real: 25 trackers, req>=4, found=0) -> DEAD aunque
-        tries==0. Peers encontrados pero sin marcar aún = inconcluso."""
-        self._check((0, 0, 0, 0, 4, 0), (0, 0, 0, 0, 5, 0))
+        tries==0, SOLO si el control BBB confirma que el engine oye
+        trackers. Control sordo = sordera global -> inconcluso (falso
+        positivo masivo real: marcó DEAD hasta swarms de 500 seeds sanos).
+        Peers encontrados pero sin marcar aún = inconcluso igualmente."""
+        self._check((0, 0, 0, 0, 4, 0), (0, 0, 0, 0, 5, 0))      # ctl vivo
         self.assertIn(self.IH, S._ENG_DEAD)
         S._ENG_DEAD.clear()
+        self._check((0, 0, 0, 0, 4, 0), (0, 0, 0, 0, 5, 0), ctl=False)
+        self.assertNotIn(self.IH, S._ENG_DEAD)                  # global: fuera
         self._check((0, 2, 0, 0, 4, 57), (0, 4, 0, 0, 5, 57))  # found, sin dial
         self.assertNotIn(self.IH, S._ENG_DEAD)
         self.assertNotIn(self.IH, S._ENG_ALIVE)

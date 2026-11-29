@@ -787,16 +787,39 @@ def _eng_prune():
             d.pop(k, None)
 
 
+_ENG_PROBE_IH = 'dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c'   # BBB ~500 seeds
+
+
+def _eng_control_alive(engine):
+    """Control de sordera global (mismo truco que la sonda del watchdog):
+    engine efímero en Big Buck Bunny + ~15s. conns>0 o found>0 = el engine
+    OYE trackers -> una firma 'anunció y nadie respondió' en el sospechoso
+    es real (su swarm está vacío); si el control tampoco oye nada es el
+    engine entero el sordo — inconcluso (lo cubre el watchdog). Sin el
+    control la sordera global marcaba DEAD hasta swarms de 500 seeds."""
+    try:
+        tr = ('tr=tracker%3Audp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce'
+              '&tr=tracker%3Audp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce')
+        s = _session(urllib.parse.urlsplit(engine).netloc)
+        s.get(f'{engine}/{_ENG_PROBE_IH}/0?{tr}',
+              headers={'Range': 'bytes=0-1023'}, timeout=8).close()
+        threading.Event().wait(15)
+        st = _eng_stats(engine, _ENG_PROBE_IH, 0)
+        return st is not None and (st[0] > 0 or st[5] > 0)
+    except Exception:                                # noqa: BLE001 — best-effort
+        return False
+
+
 def _eng_stats_check(engine, ih, fi):
     """Dos muestras a ~20s tras el warm: ALIVE si alguna muestra conexiones o
     velocidad real; DEAD si el engine hizo su parte y el stream no es
     reproducible — tries>=10 moviendo <4MB/20s (=<200KB/s sostenido; para
     1080p hace falta ~250KB/s+, un swarm a 59KB/s nunca reproduce aunque
-    baje), o anunció a sus trackers y NINGUNO devolvió peers (sordo).
-    tries<10, found>0 sin dial aún, o stats ausente = inconcluso. OJO:
-    stats evictadas NO son firma de ih muerto — cuando el engine se
-    ensordece global evicta TODO (falso positivo masivo real: marcó DEAD
-    hasta swarms de 500 seeds sanos); la sordera global es del watchdog."""
+    baje), o anunció a sus trackers y NINGUNO devolvió peers — pero la firma
+    sorda exige control (_eng_control_alive): durante la sordera global del
+    engine TODOS los ihs la muestran (falso positivo masivo real — marcó
+    DEAD hasta swarms sanos). tries<10, found>0 sin dial, stats ausente o
+    control muerto = inconcluso."""
     if len(_ENG_DEAD) + len(_ENG_ALIVE) > 2000:
         _eng_prune()
     threading.Event().wait(_ENG_CHECK_S)
@@ -815,6 +838,8 @@ def _eng_stats_check(engine, ih, fi):
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
     deaf = s2 is not None and s2[4] > 0 and s2[5] == 0   # anunció: 0 peers
     delta = s2[3] - s1[3] if s1 is not None and s2 is not None else 0
+    if deaf and not tried and not _eng_control_alive(engine):
+        return                          # sordera probablemente global: inconcluso
     if (tried or deaf) and delta < _ENG_MIN_DELTA:
         _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
         _ENG_ALIVE.pop(ih.lower(), None)
