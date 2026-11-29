@@ -1061,15 +1061,16 @@ def _engine_warm(streams):
         fam_done += 1
 
 
-_NEXT_C: dict = {}          # sid -> ts del último pre-collect del ep siguiente
+_NEXT_C: dict = {}          # sid -> ts del último pre-collect de los eps siguientes
+_NEXT_DEPTH = 3             # ventana de maratón: pre-colecta E+1..E+3
 
 
 def _next_ep_warm(stype, sid, pre):
-    """Maratón: lanza el collect+warm del episodio siguiente — al abrir
-    S:E+1 la lista sale del caché al instante y su top ya está caliente
-    (handle_stream corre su propio _engine_warm dentro). Dedup 15min por
-    sid. `pre` marca collect interno: no encadena E+2, E+3… Off con
-    engine_warm=false."""
+    """Maratón: lanza el collect+warm de los _NEXT_DEPTH episodios siguientes
+    — al abrir S:E+n la lista sale del caché al instante, su top ya está
+    caliente y las familias indexer ya evaluadas (handle_stream corre su
+    propio _engine_warm dentro). Dedup 15min por sid origen. `pre` marca
+    collect interno: no encadena otra ventana. Off con engine_warm=false."""
     if pre or stype != 'series' or not cfg._cfgget('engine_warm', True):
         return
     m = re.fullmatch(r'(tt\d+):(\d+):(\d+)', sid)
@@ -1079,9 +1080,10 @@ def _next_ep_warm(stype, sid, pre):
     if now - _NEXT_C.get(sid, 0) < _WARM_TTL:
         return
     _NEXT_C[sid] = now
-    nxt = f"{m.group(1)}:{m.group(2)}:{int(m.group(3)) + 1}"
+    base, season, ep = m.group(1), m.group(2), int(m.group(3))
     try:
-        _POOL_BG.submit(_next_ep_one, nxt)
+        for d in range(1, _NEXT_DEPTH + 1):
+            _POOL_BG.submit(_next_ep_one, f'{base}:{season}:{ep + d}')
     except Exception:                               # noqa: BLE001 — pool cerrado
         _NEXT_C.pop(sid, None)
 

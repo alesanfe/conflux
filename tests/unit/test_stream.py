@@ -2287,8 +2287,8 @@ class TestEngineWarm(unittest.TestCase):
             undo()
 
     def test_next_ep_precollect_sin_cascada(self):
-        """Maratón: E -> pre-collect de E+1 con _pre=True (no encadena E+2);
-        dedup 15min por sid; solo series tt*."""
+        """Maratón: E -> pre-collect de E+1..E+DEPTH con _pre=True (no
+        encadena otra ventana); dedup 15min por sid; solo series tt*."""
         from tests import cfg_swap
         S._NEXT_C.clear()
         seen = []
@@ -2299,16 +2299,16 @@ class TestEngineWarm(unittest.TestCase):
                                       side_effect=lambda *a, **k: seen.append((a, k))):
                 S._next_ep_warm('series', 'tt1:2:3', False)
                 S._next_ep_warm('series', 'tt1:2:3', False)     # dedup
-                m.assert_called_once()
-                fn, nxt = m.call_args.args
-                self.assertIs(fn, S._next_ep_one)
-                self.assertEqual(nxt, 'tt1:2:4')
-                fn(nxt)                                          # ejecuta
+                self.assertEqual(m.call_count, S._NEXT_DEPTH)
+                sids = [c.args[1] for c in m.call_args_list]
+                self.assertEqual(sids, [f'tt1:2:{3 + d}' for d in range(1, S._NEXT_DEPTH + 1)])
+                self.assertTrue(all(c.args[0] is S._next_ep_one for c in m.call_args_list))
+                m.call_args_list[0].args[0](sids[0])             # ejecuta E+1
                 self.assertEqual(seen, [(('series', 'tt1:2:4'),
                                          {'_pre': True})])
                 S._next_ep_warm('series', 'tt1:2:3', True)       # pre: off
                 S._next_ep_warm('movie', 'tt1:2:3', False)       # solo series
-                m.assert_called_once()
+                self.assertEqual(m.call_count, S._NEXT_DEPTH)
         finally:
             S._NEXT_C.clear()
             undo()
