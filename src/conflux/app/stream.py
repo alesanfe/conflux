@@ -773,6 +773,8 @@ def _eng_alive_ih(ih):
 # 'seeds' declarados valen menos en el orden — prior aprendido antes del warm.
 _IH_IDX: dict = {}          # ih -> indexer (aprendido en _lang_rows)
 _IDX_V: dict = {}           # indexer -> [alive, dead, ts]
+_FAM_PEND: dict = {}        # indexer -> ts de sonda familiar en vuelo
+_FAM_PEND_TTL = 300         # 5min: si el veredicto no llega, se re-sondea
 _IDX_CAP = 4000             # cota _IH_IDX (misma escala que _NORM_C)
 _IDX_TTL = 21600            # 6h: la memoria de familia caduca
 _ENG_ALIVE_BONUS = 2000     # ih probado vivo: corona dentro del tier viable
@@ -786,6 +788,7 @@ def _idx_verdict(ih, alive):
     if len(_IDX_V) > 500:
         for k in sorted(_IDX_V, key=lambda x: _IDX_V[x][2])[:250]:
             _IDX_V.pop(k, None)
+    _FAM_PEND.pop(idx, None)                 # veredicto aterrizado
     v = _IDX_V.setdefault(idx, [0, 0, 0])
     v[0 if alive else 1] += 1
     v[2] = _st.CLOCK.time()
@@ -1047,6 +1050,9 @@ def _engine_warm(streams):
         if v and v[0] + v[1] and now - v[2] < _IDX_TTL:
             fam_seen.add(idx)                      # familia ya medida: cubierta
             continue
+        if now - _FAM_PEND.get(idx, 0) < _FAM_PEND_TTL:
+            fam_seen.add(idx)                  # sonda en vuelo (veredicto ~80s)
+            continue
         if _eng_dead(ih):
             continue              # rep muerto: probar con otro de su familia
         k = (ih.lower(), s.get('fileIdx', 0))
@@ -1054,6 +1060,7 @@ def _engine_warm(streams):
             fam_seen.add(idx)                      # el top-N ya lo calienta
             continue
         fam_seen.add(idx)
+        _FAM_PEND[idx] = now
         _WARM_C[k] = now
         _WARM_PEND.add(k)
         _POOL_WARM.submit(_engine_warm_one, engine, s)

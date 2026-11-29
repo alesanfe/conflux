@@ -2113,13 +2113,16 @@ class TestEngineWarm(unittest.TestCase):
         self._ih_idx = dict(S._IH_IDX)
         self._idx_v = {k: list(v) for k, v in S._IDX_V.items()}
         self._dead = dict(S._ENG_DEAD)
+        self._pend = dict(S._FAM_PEND)
         S._IH_IDX.clear(); S._IDX_V.clear(); S._ENG_DEAD.clear()
+        S._FAM_PEND.clear()
 
     def tearDown(self):
         S._WARM_C.clear(); S._WARM_PEND.clear()
         S._IH_IDX.clear(); S._IH_IDX.update(self._ih_idx)
         S._IDX_V.clear(); S._IDX_V.update(self._idx_v)
         S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._dead)
+        S._FAM_PEND.clear(); S._FAM_PEND.update(self._pend)
 
     def _tor(self, ih='a' * 40, fi=0, idx=None):
         if idx:
@@ -2270,6 +2273,26 @@ class TestEngineWarm(unittest.TestCase):
                 S._engine_warm(rows)
                 m.assert_called_once()
                 self.assertEqual(m.call_args.args[2]['infoHash'], 'b' * 40)
+        finally:
+            undo()
+
+    def test_warm_familia_sonda_en_vuelo_dedup(self):
+        """La sonda tarda ~80s en dictaminar: un segundo collect en ráfaga no
+        re-sondea la misma familia con otro ih (dedup _FAM_PEND)."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            rows1 = [self._tor('a' * 40, idx='FamA'), self._tor('b' * 40, idx='FamB'),
+                     self._tor('c' * 40, idx='FamC'), self._tor('d' * 40, idx='FamD')]
+            rows2 = [self._tor('e' * 40, idx='FamD'), self._tor('f' * 40, idx='FamD'),
+                     self._tor('g' * 40, idx='FamE')]
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm(rows1)
+                self.assertEqual(m.call_count, 4)        # 3 top + 1 sonda FamD
+                self.assertIn('FamD', S._FAM_PEND)
+                S._engine_warm(rows2)
+                # 2ª llamada: top-3 nuevos sí; FamD no — sonda aún en vuelo
+                self.assertEqual(m.call_count, 4 + 3)
         finally:
             undo()
 
