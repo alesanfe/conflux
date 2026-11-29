@@ -69,6 +69,10 @@ python scripts/apply_env.py                # .env → config.json+sources.json (
 #   escucha (imagen Docker: 0.0.0.0); public_base cfg | CONFLUX_BASE env ->
 #   URL externa de las urls emitidas /r/,/dp/,/nzb/,/s/,/en/,/sab/ (sin ella
 #   salen con 127.0.0.1 y el cliente remoto las resuelve contra SU loopback)
+# CONFLUX_STATE env -> dir de estado durable (compose: /app/state montado a
+#   ./state). Ahí van TODOS los .json que escribe la app (.manifests/.served/
+#   url-iptv-poster-health, epg/seed/metrics/update). Sin env = _ROOT (efímero
+#   en docker: cada rebuild borraba veredictos y el ewma de contribución).
 
 ## Estructura (src-layout estándar PyPA)
 

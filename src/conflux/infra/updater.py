@@ -33,7 +33,7 @@ import urllib.request
 from contextlib import suppress
 
 from conflux.core.cfg import _cfgget
-from conflux.core.state import CLOCK, _ROOT, _atomic_json, log_ev
+from conflux.core.state import CLOCK, _ROOT, _STATE_DIR, _atomic_json, log_ev
 from conflux.infra.epg import _OPENER      # redirects con re-validación SSRF
 from conflux.infra.net import _public_url
 
@@ -46,7 +46,7 @@ if sys.platform == 'darwin':
 _TICK = 24 * 3600                      # un chequeo al día (el refresher es 30min)
 
 _UPD: dict = {'last': 0.0}
-_UPD_JSON = os.path.join(_ROOT, 'conflux.update.json')
+_UPD_JSON = os.path.join(_STATE_DIR, 'conflux.update.json')
 _NEW_EXE = os.path.join(
     os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else _ROOT,
     'conflux.new.exe')

@@ -30,7 +30,7 @@ _POSTER_BAD: dict = {}        # url -> (strikes, ts) — mismo contrato que _URL
 _POSTER_OK: dict = {}         # url -> ts
 _POSTER_PEND: set = set()     # urls con HEAD en vuelo (dedupe + cap de ráfaga)
 _POSTER_FB = 'https://i.imgur.com/tTCuczU.png'   # el placeholder de los m3u
-_POSTERH_PATH = _os.path.join(_st._ROOT, '.poster-health.json')   # persistidos
+_POSTERH_PATH = _os.path.join(_st._STATE_DIR, '.poster-health.json')   # persistidos
 _MF_STATS = {'poster_dead': 0, 'poster_replaced': 0, 'poster_resurrect': 0,
              'rpdb_applied': 0}                          # META-007
 

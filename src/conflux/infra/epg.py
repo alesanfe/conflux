@@ -20,10 +20,10 @@ import unicodedata
 import urllib.request
 import defusedxml.ElementTree as ET   # XML descargado: defused (igual que torznab)
 
-from conflux.core.state import CLOCK, _POOL_BG, _ROOT, _atomic_json, _log, log_ev, CFG
+from conflux.core.state import CLOCK, _POOL_BG, _STATE_DIR, _atomic_json, _log, log_ev, CFG
 from conflux.infra.net import _public_url
 
-_EPG_FILE = os.path.join(_ROOT, 'epg-cache.json')
+_EPG_FILE = os.path.join(_STATE_DIR, 'epg-cache.json')
 _EPG_TTL = 12 * 3600
 _GZ_CAP = 160_000_000       # cota de DEScompresión (anti zip-bomb; parcheable en tests)
 

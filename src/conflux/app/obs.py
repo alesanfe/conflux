@@ -16,10 +16,10 @@ from conflux.core.state import (
     HEALTH,
     _SERVED,
     _atomic_json,
-    _ROOT,
+    _STATE_DIR,
 )
 
-_HIST_PATH = os.path.join(_ROOT, '.metrics-history.json')
+_HIST_PATH = os.path.join(_STATE_DIR, '.metrics-history.json')
 _HIST: dict = {}                                     # 'YYYY-MM-DD' -> contadores del día
 _HIST_KEEP = 90
 _PREV: dict = {}                                     # snapshot de contadores absolutos

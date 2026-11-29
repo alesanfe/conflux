@@ -23,9 +23,9 @@ import threading
 import time
 
 from conflux.core.cfg import _cfgget
-from conflux.core.state import CLOCK, _POOL_BG, _ROOT
+from conflux.core.state import CLOCK, _POOL_BG, _STATE_DIR
 
-_SEED_PATH = os.path.join(_ROOT, '.seed-cache.json')
+_SEED_PATH = os.path.join(_STATE_DIR, '.seed-cache.json')
 
 _TRACKERS = [('open.demonii.com', 1337), ('tracker.torrent.eu.org', 451),
              ('open.stealth.si', 80), ('tracker.dler.org', 6969)]

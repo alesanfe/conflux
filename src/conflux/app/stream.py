@@ -909,7 +909,7 @@ _URL_BAD: dict = {}        # url -> ts marcado muerto (reintento a los 30min)
 
 _URL_OK: dict = {}        # url -> ts verificado vivo
 
-_URLH_PATH = os.path.join(_st._ROOT, '.url-health.json')   # veredictos persistidos
+_URLH_PATH = os.path.join(_st._STATE_DIR, '.url-health.json')   # veredictos persistidos
 
 
 def _urlh_save():

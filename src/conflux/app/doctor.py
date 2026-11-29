@@ -14,7 +14,7 @@ import sys
 import time
 import urllib.request
 
-from conflux.core.state import _LOG_FILE, _ROOT, SOURCES, manifests
+from conflux.core.state import _LOG_FILE, _MF_CACHE, _ROOT, SOURCES, manifests
 
 PROXY = 'http://127.0.0.1:9700'
 
@@ -104,8 +104,7 @@ def collect_status():
     degraded = sorted(n for n, h in (hb.get('sources') or {}).items()
                       if isinstance(h, dict) and h.get('streak', 0) >= 3)
     try:
-        cache_age = int(time.time() - os.path.getmtime(
-            os.path.join(_ROOT, '.manifests-cache.json')))
+        cache_age = int(time.time() - os.path.getmtime(_MF_CACHE))
     except OSError:
         cache_age = None
     return {'version': _version(),

@@ -8,9 +8,14 @@ services:
       # (Tailscale/Caddy/DNS). Sin ella los /r/,/nzb/,/s/ apuntan a 127.0.0.1
       # y solo funcionan dentro del propio host.
       - CONFLUX_BASE=${CONFLUX_BASE:-}
+      # estado durable fuera de la capa writable: .manifests/.served/.url-
+      # /iptv/poster-health, epg-cache, seed-cache, metrics-history. Sin esto
+      # cada rebuild borra los veredictos y el ewma (collect virgen a budget).
+      - CONFLUX_STATE=/app/state
     volumes:
       - ./config.json:/app/config.json:ro        # opcional: quita si no existe
       - ./sources.json:/app/sources.json:ro      # opcional
+      - ./state:/app/state                        # estado persistido (gitignored)
     # El ISP del host hace null-route del rango Cloudflare 188.114.96.0/24
     # (SYN descartado). Los addons que resuelven ahí fallan con timeout.
     # Cloudflare anycast es intercambiable por Host/SNI: cualquier IP CF

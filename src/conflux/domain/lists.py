@@ -167,7 +167,7 @@ _IPTV_OK: dict = {}         # url -> ts última prueba viva
 _IPTV_PEND: set = set()     # probes en vuelo (dedupe + cap)
 _IPTV_Q_T = 6 * 3600        # cuarentena: 6h oculto; el barrido re-prueba a 3h
 _IPTV_MAX_PEND = 24         # m3u8 ~4s timeout: cap para no fundir _POOL_BG
-_IPTVH_PATH = os.path.join(_st._ROOT, '.iptv-health.json')
+_IPTVH_PATH = os.path.join(_st._STATE_DIR, '.iptv-health.json')
 
 
 def _iptv_probe(u):

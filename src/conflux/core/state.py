@@ -20,6 +20,15 @@ _ROOT = (os.path.dirname(sys.executable) if getattr(sys, 'frozen', False)
              os.path.dirname(os.path.abspath(__file__))))))
 _LOG_FILE = os.environ.get('CONFLUX_LOG', os.path.join(_ROOT, 'conflux.log'))
 
+# Dir de estado durable: los .json que ESCRIBE la app (health/caches/ewma)
+# viven aquí. CONFLUX_STATE lo fija (docker: volumen que sobrevive rebuilds);
+# sin env = _ROOT, idéntico a antes para installs nativas.
+_STATE_DIR = os.environ.get('CONFLUX_STATE') or _ROOT
+try:
+    os.makedirs(_STATE_DIR, exist_ok=True)
+except OSError:
+    pass
+
 
 class FakeClock:
     """Reloj determinista para tests: avanza solo cuando se le dice."""
@@ -346,7 +355,7 @@ _sess_lock = threading.Lock()
 manifests: list = []          # [dict manifest | None]
 
 
-_MF_CACHE = os.path.join(_ROOT, '.manifests-cache.json')
+_MF_CACHE = os.path.join(_STATE_DIR, '.manifests-cache.json')
 
 
 _cache: dict = {}            # (stype,sid) -> (ts, [streams])
@@ -452,7 +461,7 @@ def health_save(path, bad, ok, throttle=60, keep=None):
         pass
 
 
-_SERVED_FILE = os.path.join(_ROOT, '.served-cache.json')
+_SERVED_FILE = os.path.join(_STATE_DIR, '.served-cache.json')
 
 
 def served_load():
