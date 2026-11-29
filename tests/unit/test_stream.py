@@ -2356,7 +2356,8 @@ class TestEngineVerdict(unittest.TestCase):
         S._IDX_V.clear(); S._IDX_V.update(self._v)
 
     def _check(self, *samples, ctl=True):
-        with mock.patch.object(S, '_ENG_CHECK_S', 0), \
+        with mock.patch.object(S, '_timer',
+                               side_effect=lambda d, f, *a: f(*a)), \
                 mock.patch.object(S, '_eng_stats', side_effect=list(samples)), \
                 mock.patch.object(S, '_eng_control_alive', return_value=ctl):
             S._eng_stats_check('http://eng:8080', self.IH, 0)
@@ -2401,7 +2402,8 @@ class TestEngineVerdict(unittest.TestCase):
     def test_check_vivo_primera_muestra(self):
         """conns>2 o speed>=200K en cualquier muestra -> ALIVE y limpia DEAD."""
         S._ENG_DEAD[self.IH] = time.time()
-        with mock.patch.object(S, '_ENG_CHECK_S', 0), \
+        with mock.patch.object(S, '_timer',
+                               side_effect=lambda d, f, *a: f(*a)), \
                 mock.patch.object(S, '_eng_stats',
                                   side_effect=[(7, 30, 4_000_000,
                                                 5_000_000, 4, 300)]) as m:

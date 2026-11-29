@@ -864,30 +864,47 @@ def _eng_control_alive(engine):
 
 
 def _eng_stats_check(engine, ih, fi):
-    """Dos muestras a ~20s tras el warm: ALIVE si alguna muestra conexiones o
-    velocidad real; DEAD si el engine hizo su parte y el stream no es
-    reproducible — tries>=10 moviendo <4MB/20s (=<200KB/s sostenido; para
-    1080p hace falta ~250KB/s+, un swarm a 59KB/s nunca reproduce aunque
-    baje), o anunció a sus trackers y NINGUNO devolvió peers — pero la firma
-    sorda exige control (_eng_control_alive): durante la sordera global del
-    engine TODOS los ihs la muestran (falso positivo masivo real — marcó
-    DEAD hasta swarms sanos). tries<10, found>0 sin dial, stats ausente o
-    control muerto = inconcluso."""
+    """Veredicto por dos muestras de stats.json a +20s/+40s: ALIVE si alguna
+    muestra conexiones o velocidad real; DEAD si el engine hizo su parte y
+    el stream no es reproducible — tries>=10 moviendo <4MB/20s (=<200KB/s
+    sostenido; para 1080p hace falta ~250KB/s+, un swarm a 59KB/s nunca
+    reproduce aunque baje), o anunció a sus trackers y NINGUNO devolvió
+    peers — pero la firma sorda exige control (_eng_control_alive): durante
+    la sordera global del engine TODOS los ihs la muestran (falso positivo
+    masivo real — marcó DEAD hasta swarms sanos). tries<10, found>0 sin
+    dial, stats ausente o control muerto = inconcluso.
+    Las esperas van por Timer y no por el worker del pool: bajo ráfaga
+    (ventana maratón + sondas, ~200 tareas en _POOL_WARM x4) el check
+    bloqueado tardaba ~40min en correr y el veredicto llegaba tarde."""
     if len(_ENG_DEAD) + len(_ENG_ALIVE) > 2000:
         _eng_prune()
-    threading.Event().wait(_ENG_CHECK_S)
+    _timer(_ENG_CHECK_S, _eng_check_s1, engine, ih, fi)
+
+
+def _timer(delay, fn, *a):
+    t = threading.Timer(delay, fn, args=a)
+    t.daemon = True                 # veredictos best-effort: no retienen shutdown
+    t.start()
+
+
+def _eng_mark_alive(ih):
+    _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
+    _ENG_DEAD.pop(ih.lower(), None)
+    _idx_verdict(ih, True)
+
+
+def _eng_check_s1(engine, ih, fi):
     s1 = _eng_stats(engine, ih, fi)
     if _eng_alive(s1):
-        _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
-        _ENG_DEAD.pop(ih.lower(), None)
-        _idx_verdict(ih, True)
+        _eng_mark_alive(ih)
         return
-    threading.Event().wait(_ENG_CHECK_S)
+    _timer(_ENG_CHECK_S, _eng_check_s2, engine, ih, fi, s1)
+
+
+def _eng_check_s2(engine, ih, fi, s1):
     s2 = _eng_stats(engine, ih, fi)
     if _eng_alive(s2):
-        _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
-        _ENG_DEAD.pop(ih.lower(), None)
-        _idx_verdict(ih, True)
+        _eng_mark_alive(ih)
         return
     tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
