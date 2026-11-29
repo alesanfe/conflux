@@ -195,10 +195,19 @@ STREAM_BUDGET  = 3.2    # respuesta máx al cliente (Stremio corta ~5s)
 
 CACHE_TTL      = 600    # 10 min
 
+STREAM_STALE   = 3600   # stale-while-revalidate: la lista caducada se sirve
+                        # igual (torrents no mueren en minutos) y el collect
+                        # corre en background — revisita >10min: ~0.4s, no 3.2s
+
 
 _POOL    = ThreadPoolExecutor(max_workers=32)   # trabajo que sirve requests (meta/catalog/streams)
 
 _POOL_BG = ThreadPoolExecutor(max_workers=12)   # bulkhead aparte: refresh, prefetch, feed sintético
+
+_POOL_WARM = ThreadPoolExecutor(max_workers=4)  # warms del engine: un torrent
+                                                # sin peers retiene el worker
+                                                # hasta el timeout de 25s — en
+                                                # el BG ahogaba url_health/next_ep
 
 
 PORT = 9700
@@ -513,6 +522,14 @@ def _cstale(cache, key):
     """Último valor aunque caducado (max 24h): mejor dato viejo que 'Failed to fetch'."""
     ent = cache.get(key)
     return ent[1] if ent and CLOCK.time() - ent[0] < STALE_MAX else None
+
+
+def _cswr(cache, key):
+    """Stale-while-revalidate: valor caducado pero dentro de la ventana —
+    se sirve mientras el caller revalida en background. None si no hay o
+    pasó la ventana (demasiado viejo para servir)."""
+    ent = cache.get(key)
+    return ent[1] if ent and CLOCK.time() - ent[0] < STREAM_STALE else None
 
 _YEARS  = [str(y) for y in range(time.gmtime().tm_year, time.gmtime().tm_year - 12, -1)]
 

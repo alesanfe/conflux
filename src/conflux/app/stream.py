@@ -5,7 +5,6 @@ import os
 import re
 import threading
 import urllib.parse
-import urllib.request
 from concurrent.futures import as_completed
 
 from conflux.core import cfg, state as _st
@@ -13,6 +12,7 @@ from conflux.core.cfg import _eff_disabled_for, _es_pat, _pcfg, _strs, _PROF
 from conflux.core.state import (
     _POOL,
     _POOL_BG,
+    _POOL_WARM,
     _SERVED,
     COOLDOWN,
     COOLDOWN_T,
@@ -25,6 +25,7 @@ from conflux.core.state import (
     _cache,
     _cget,
     _cset,
+    _cswr,
     _health,
     log_ev,
     manifests,
@@ -707,10 +708,14 @@ def _engine_warm_one(engine, s):
     el TTFB es ~1-2s en vez de 5-15s. Coste: ~1MB de bajada por warm."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
     try:
-        req = urllib.request.Request(_engine_media_url(engine, s),
-                                     headers={'Range': 'bytes=0-1048575'})
-        with urllib.request.urlopen(req, timeout=_WARM_TIMEOUT) as r:  # nosec B310 — url propia
-            r.read(64)                                # fuerza metadata+pieza 0
+        u = _engine_media_url(engine, s)
+        r = _session(urllib.parse.urlsplit(u).netloc).get(
+            u, headers={'Range': 'bytes=0-1048575'},
+            timeout=_WARM_TIMEOUT, stream=True)         # sesión por host: keep-alive entre warms
+        try:
+            r.raw.read(64, decode_content=True)         # fuerza metadata+pieza 0
+        finally:
+            r.close()
         log_ev('engine_warm_ok', ih=ih[:12])
     except Exception as e:                            # noqa: BLE001 — best-effort
         log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])
@@ -774,7 +779,7 @@ def _engine_warm(streams):
             continue                                  # ya caliente/en vuelo
         _WARM_C[k] = now
         _WARM_PEND.add(k)
-        _POOL_BG.submit(_engine_warm_one, engine, s)
+        _POOL_WARM.submit(_engine_warm_one, engine, s)   # pool propio: timeouts 25s no ahogan el BG
         log_ev('engine_warm', ih=ih[:12])
         done += 1
 
@@ -830,6 +835,20 @@ def handle_stream(stype, sid, _pre=False):
         _engine_warm(out)                          # precalienta el top en el engine
         _next_ep_warm(stype, sid, _pre)            # maratón: ep+1 precaliente
         _transcode_marks(out)                      # audio hostil -> HLS del engine
+        return {'streams': out}
+    stale = _cswr(_cache, key)
+    if stale is not None:
+        # SWR: la lista expirada (<1h) se sirve ya y el collect revalida en
+        # background — el usuario no paga los 3.2s de budget en cada revisita.
+        _ensure_collect(key)
+        out = _rows_pipe(stale, key)
+        _debrid_mark(out)
+        _nntp_mark(out)
+        _url_health(out)                           # los veredictos malos filtran
+        _hash_health(out)                          # también dentro del stale
+        _engine_warm(out)
+        _next_ep_warm(stype, sid, _pre)
+        _transcode_marks(out)
         return {'streams': out}
     state = _ensure_collect(key)
     state['done'].wait(STREAM_BUDGET)

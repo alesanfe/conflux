@@ -77,6 +77,32 @@ class TestHandleStream(unittest.TestCase):
             S._URL_BAD.pop('http://dead.cdn/f.mkv', None)
         self.assertEqual([s['name'] for s in d['streams']], ['y'])
 
+    def test_stale_sirve_y_revalida_bg(self):
+        """SWR: fila expirada (<STREAM_STALE) se sirve al instante — sin pagar
+        el budget del collect — y a la vez dispara _ensure_collect para
+        revalidar en background. Pasada la ventana: cae al path normal."""
+        key = ('movie', 'tt1', tuple(sorted(S._eff_disabled_for('movie'))))
+        S._cache[key] = (time.time() - st.CACHE_TTL - 60, [{'name': 'v'}])
+        try:
+            with mock.patch.object(S, '_ensure_collect') as ec:
+                d = S.handle_stream('movie', 'tt1')
+                ec.assert_called_once_with(key)          # revalidación lanzada
+            self.assertEqual(d, {'streams': [{'name': 'v'}]})
+        finally:
+            S._cache.clear()
+        S._cache[key] = (time.time() - st.STREAM_STALE - 60, [{'name': 'v'}])
+        try:
+            with mock.patch.object(S, '_ensure_collect') as ec:
+                ec.return_value = {'done': threading.Event(), 'rows': [],
+                                   'seen': set(), 'contrib': {},
+                                   'lock': threading.Lock(), 'prof': None}
+                ec.return_value['done'].set()
+                d = S.handle_stream('movie', 'tt1')      # fuera de ventana: path normal
+                ec.assert_called_once_with(key)
+            self.assertEqual(d, {'streams': []})
+        finally:
+            S._cache.clear()
+
     def test_cache_clave_discrimina_fuentes_desactivadas(self):
         """Un perfil con sources_disabled no puede servir el caché del base
         (ni envenenarlo): las claves difieren por el set efectivo."""
@@ -111,9 +137,14 @@ class TestQScore(unittest.TestCase):
         return S.norm_stream({'name': 'x', 'title': title}, 't')
 
     def test_remux_gana_a_webrip_misma_res(self):
-        rr = S._rows_out([self._row('F.2024.1080p.WEBRip.x264 200seeds'),
-                          self._row('F.2024.1080p.REMUX.AV1 5seeds')])
-        self.assertIn('REMUX', rr[0]['title'])
+        from tests import cfg_swap
+        _, undo = cfg_swap(stream_sort=[])          # orden por defecto: la config viva usa seeds primero
+        try:
+            rr = S._rows_out([self._row('F.2024.1080p.WEBRip.x264 200seeds'),
+                              self._row('F.2024.1080p.REMUX.AV1 5seeds')])
+            self.assertIn('REMUX', rr[0]['title'])
+        finally:
+            undo()
 
     def test_hdr_codec_audio_puntuan(self):
         rr = S._rows_out([self._row('F.2024.1080p.WEB-DL.x264.AAC 50seeds'),
@@ -122,10 +153,15 @@ class TestQScore(unittest.TestCase):
 
     def test_cached_sigue_ganando(self):
         """qscore no tumba a cached: instant playback antes que remux uncached."""
-        cached = S.norm_stream({'title': 'F.2024.1080p.WEBRip.x264 5seeds',
-                                'behaviorHints': {'cached': True}}, 't')
-        rr = S._rows_out([self._row('F.2024.1080p.REMUX.AV1 5seeds'), cached])
-        self.assertIn('⚡', rr[0]['title'])
+        from tests import cfg_swap
+        _, undo = cfg_swap(stream_sort=[])          # orden por defecto
+        try:
+            cached = S.norm_stream({'title': 'F.2024.1080p.WEBRip.x264 5seeds',
+                                    'behaviorHints': {'cached': True}}, 't')
+            rr = S._rows_out([self._row('F.2024.1080p.REMUX.AV1 5seeds'), cached])
+            self.assertIn('⚡', rr[0]['title'])
+        finally:
+            undo()
 
     def test_res_sigue_mandando(self):
         """4K WEBRip sigue delante de 1080p REMUX — resolución primero."""
@@ -1841,10 +1877,13 @@ class TestSourceGroups(unittest.TestCase):
         from tests import cfg_swap
         _, undo = cfg_swap(sources_disabled=[],
                            source_groups={'anime': [st.SOURCES[0].name]})
+        old_dis = set(st._DISABLED)
+        st._DISABLED.clear()                    # live config (LatinMovies off) no se filtra
         try:
             dis_anime = cfg._eff_disabled_for('anime')
             dis_movie = cfg._eff_disabled_for('movie')
         finally:
+            st._DISABLED.clear(); st._DISABLED.update(old_dis)
             undo()
         self.assertEqual(dis_anime, {s.name for s in st.SOURCES[1:]})
         self.assertEqual(dis_movie, set())          # movie sin grupo: todas
@@ -2060,7 +2099,7 @@ class TestEngineWarm(unittest.TestCase):
         from tests import cfg_swap
         _, undo = cfg_swap(engine_url='')
         try:
-            with mock.patch.object(S._POOL_BG, 'submit') as m:
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
                 S._engine_warm([self._tor()])
                 m.assert_not_called()
         finally:
@@ -2070,7 +2109,7 @@ class TestEngineWarm(unittest.TestCase):
         from tests import cfg_swap
         _, undo = cfg_swap(engine_url='http://eng:8080')
         try:
-            with mock.patch.object(S._POOL_BG, 'submit') as m:
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
                 s = self._tor()
                 S._engine_warm([{'url': 'http://x', 'name': 'h'}, s])
                 m.assert_called_once()
@@ -2084,13 +2123,13 @@ class TestEngineWarm(unittest.TestCase):
         from tests import cfg_swap
         _, undo = cfg_swap(engine_url='http://eng:8080')
         try:
-            with mock.patch.object(S._POOL_BG, 'submit') as m:
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
                 S._engine_warm([self._tor()])
                 S._engine_warm([self._tor()])          # misma (ih,fi): dedup
                 self.assertEqual(m.call_count, 1)
             _, undo2 = cfg_swap(engine_warm=False)
             try:
-                with mock.patch.object(S._POOL_BG, 'submit') as m:
+                with mock.patch.object(S._POOL_WARM, 'submit') as m:
                     S._engine_warm([self._tor('b' * 40)])
                     m.assert_not_called()
             finally:
@@ -2101,16 +2140,17 @@ class TestEngineWarm(unittest.TestCase):
     def test_warm_one_pide_range_y_trackers(self):
         """GET al engine lleva Range ~1MB + tr= de los trackers del stream."""
         seen = {}
+        class _Raw:
+            def read(self, n, decode_content=False): return b'x'
         class _R:
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def read(self, n): return b'x'
-        def _open(req, timeout=0):
-            seen['url'] = req.full_url
-            seen['range'] = req.get_header('Range')
-            return _R()
+            raw = _Raw()
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                seen['url'], seen['range'] = u, (headers or {}).get('Range')
+                return _R()
         s = self._tor()
-        with mock.patch.object(S.urllib.request, 'urlopen', side_effect=_open):
+        with mock.patch.object(S, '_session', return_value=_Sess()):
             S._engine_warm_one('http://eng:8080', s)
         self.assertEqual(seen['range'], 'bytes=0-1048575')
         self.assertIn('/' + 'a' * 40 + '/0?', seen['url'])
@@ -2123,7 +2163,7 @@ class TestEngineWarm(unittest.TestCase):
         from tests import cfg_swap
         _, undo = cfg_swap(engine_url='http://eng:8080')
         try:
-            with mock.patch.object(S._POOL_BG, 'submit') as m:
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
                 S._engine_warm([{'url': 'http://x', 'name': 'h'},
                                 self._tor('a' * 40), self._tor('b' * 40),
                                 self._tor('c' * 40), self._tor('d' * 40)])
@@ -2225,7 +2265,8 @@ class TestTranscodeMarks(unittest.TestCase):
         from tests import cfg_swap
         base = {'name': 'x 🔊 Dual', 'title': 'AAC', 'infoHash': 'a' * 40}
         _, undo = cfg_swap(engine_url='http://eng:8080',
-                           public_base='https://x')
+                           public_base='https://x',
+                           engine_transcode_multi=False)
         try:
             out = [dict(base)]
             S._transcode_marks(out)
