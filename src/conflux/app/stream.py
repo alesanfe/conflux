@@ -706,11 +706,15 @@ def _engine_warm_one(engine, s):
 
 
 def _transcode_marks(streams):
-    """Audio hostil + engine: reescribe el stream a la playlist HLS del
-    engine (/hlsv2/<id>/master.m3u8?mediaURL=…): sale h264+AAC fMP4 —
+    """Audio hostil + engine: añade al stream la playlist HLS del engine
+    (/hlsv2/<id>/master.m3u8?mediaURL=…): sale h264+AAC fMP4 —
     el navegador lo decodifica todo. mediaURL usa engine_url (interna);
     el master lo pide el navegador por la base pública (nginx lo
-    proxifica al engine). Dict copiado: el caché comparte filas."""
+    proxifica al engine). infoHash/sources SE CONSERVAN — el player
+    (web worker) prefiere 'url' cuando existe, así el row sigue siendo
+    el torrent para cualquier vista que filtre/agrupe por P2P
+    (bingeGroup, selector P2P). Solo se quita notWebReady: el transcode
+    sí es web-ready. Dict copiado: el caché comparte filas."""
     if not _transcode_on():
         return
     engine, pub = _engine_url(), _st._public_base()
@@ -720,8 +724,10 @@ def _transcode_marks(streams):
             continue
         media = urllib.parse.quote(_engine_media_url(engine, s), safe='')
         s2 = dict(s)
-        for k in ('infoHash', 'fileIdx', 'sources', 'behaviorHints'):
-            s2.pop(k, None)
+        bh = s2.get('behaviorHints')
+        if isinstance(bh, dict) and bh.get('notWebReady'):
+            s2['behaviorHints'] = {k: v for k, v in bh.items()
+                                   if k != 'notWebReady'}
         s2['url'] = (f"{pub}/hlsv2/t/master.m3u8?mediaURL={media}"
                      '&maxAudioChannels=2')
         s2['name'] = (s2.get('name') or '') + ' TC'

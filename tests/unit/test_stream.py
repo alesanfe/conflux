@@ -2152,20 +2152,24 @@ class TestTranscodeMarks(unittest.TestCase):
     def test_marks_reescribe_url_y_no_muta_cache(self):
         from tests import cfg_swap
         orig = {'name': 't', 'title': 'DD+', 'infoHash': 'a' * 40,
-                'fileIdx': 3, 'sources': ['tracker:udp://t:1/a', 'peer:x']}
+                'fileIdx': 3, 'sources': ['tracker:udp://t:1/a', 'peer:x'],
+                'behaviorHints': {'bingeGroup': 'g1', 'notWebReady': True}}
         _, undo = cfg_swap(engine_url='http://eng:8080',
                            public_base='https://x')
         try:
             out = [orig]
             S._transcode_marks(out)
             s2 = out[0]
-            self.assertNotIn('infoHash', s2)
-            self.assertNotIn('sources', s2)
+            self.assertEqual(s2['infoHash'], 'a' * 40)   # torrent intacto:
+            self.assertIn('sources', s2)                 # el player prefiere url
+            self.assertEqual(s2['behaviorHints'].get('bingeGroup'), 'g1')
+            self.assertNotIn('notWebReady', s2['behaviorHints'])  # h264+AAC sí es web
             self.assertIn('/hlsv2/t/master.m3u8?mediaURL=', s2['url'])
             self.assertTrue(s2['url'].startswith('https://x/'))
             self.assertIn('tr%3Dtracker%253A', s2['url'])   # tr doble-encodeado
             self.assertIn('TC', s2['name'])
             self.assertEqual(orig.get('infoHash'), 'a' * 40)  # fila cache intacta
+            self.assertNotIn('url', orig)
         finally:
             undo()
 
