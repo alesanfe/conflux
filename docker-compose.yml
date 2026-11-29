@@ -2,7 +2,9 @@ services:
   conflux:
     build: .
     ports:
-      - "9700:9700"
+      # loopback: los clientes Stremio entran por nginx
+      # (conflux.alesanfe.duckdns.org → 127.0.0.1:9700), nunca directo
+      - "127.0.0.1:9700:9700"
     environment:
       # base que verán los clientes en las URLs emitidas — pon tu URL pública
       # (Tailscale/Caddy/DNS). Sin ella los /r/,/nzb/,/s/ apuntan a 127.0.0.1
