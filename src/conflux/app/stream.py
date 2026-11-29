@@ -622,6 +622,9 @@ def _light_pass(rr):
 
 def _rows_out(rows):
     rr = _lang_rows(rows)
+    if _ENG_DEAD:                                        # veredicto muerto:
+        rr = [r for r in rr if not _eng_dead_gone(       # fuera del todo —
+              r[0].get('infoHash') if isinstance(r[0], dict) else None)]
     mx = cfg._cfgget('stream_max_gb', 0) or 0              # 0 = sin límite; policy knob
     if mx:                                               # (un 4K de 80GB no siempre gana)
         rr = [r for r in rr if not r[3] or r[3] <= mx]   # size desconocido -> no castigar
@@ -669,8 +672,10 @@ def _pipe_sig():
         bool((_pcfg() or {}).get('parental', cfg.CFG.get('parental'))),
         cfg._cfgget('stream_max_gb', 0) or 0,
         bool(cfg._cfgget('stream_light', True)),
-        *_disp_sig(),                  # formato+chars: el out memo lleva display
-    )                                   # horneado — sin ellos se servía el de otro perfil
+        tuple(sorted(_ENG_DEAD)),      # veredictos: un ih muerto nuevo
+        *_disp_sig(),                  # cambia la lista filtrada — sin él el
+    )                                   # memo serviría el ih muerto hasta el
+                                        # próximo collect
 
 
 def _rows_pipe(rows, key):
@@ -738,6 +743,15 @@ def _eng_dead(ih):
     return bool(ts) and _st.CLOCK.time() - ts < _ENG_DEAD_TTL
 
 
+def _eng_dead_gone(ih):
+    """Veredicto DEAD vigente -> el stream sale de la lista del todo.
+    Degradar no basta: el pin 'LAST USED' del cliente recorona el último
+    pick si la card sigue servida (caso real: batch con 918 tries/0 conns
+    repick cada episodio). El veredicto ya exige dos muestras reales contra
+    el engine; un falso positivo solo oculta el ih por TTL (30min)."""
+    return _eng_dead(ih)
+
+
 def _eng_stats(engine, ih, fi):
     """stats.json del engine -> (conns, tries, speed, down, reqs, found) o
     None (evictado / error / payload no-dict). reqs/found = total de
@@ -773,13 +787,29 @@ def _eng_prune():
             d.pop(k, None)
 
 
+def _eng_process_up(engine):
+    """¿Vive el proceso server.js? /settings responde igual que la sonda del
+    watchdog — distingue 'engine soltó ESTE ih' (DEAD) de 'engine entero
+    caído' (inconcluso: lo cubre el watchdog, no el veredicto por-hash)."""
+    try:
+        r = _session(urllib.parse.urlsplit(engine).netloc).get(
+            f'{engine}/settings', timeout=4)
+        r.close()
+        return r.status_code == 200
+    except Exception:                                # noqa: BLE001 — best-effort
+        return False
+
+
 def _eng_stats_check(engine, ih, fi):
     """Dos muestras a ~20s tras el warm: ALIVE si alguna muestra conexiones o
     velocidad real; DEAD si el engine hizo su parte y el stream no es
     reproducible — tries>=10 moviendo <4MB/20s (=<200KB/s sostenido; para
     1080p hace falta ~250KB/s+, un swarm a 59KB/s nunca reproduce aunque
-    baje), o anunció a sus trackers y NINGUNO devolvió peers (sordo).
-    tries<10, found>0 sin dial aún, o stats ausente = inconcluso."""
+    baje), o anunció a sus trackers y NINGUNO devolvió peers (sordo), o el
+    engine EVICTÓ el ih entre warm y check (lo soltó por inservible — con
+    peerSearch acotado lo hace en segundos) mientras el proceso sigue vivo.
+    tries<10, found>0 sin dial aún, o stats ausente con proceso caído =
+    inconcluso."""
     if len(_ENG_DEAD) + len(_ENG_ALIVE) > 2000:
         _eng_prune()
     threading.Event().wait(_ENG_CHECK_S)
@@ -797,12 +827,14 @@ def _eng_stats_check(engine, ih, fi):
     tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
     deaf = s2 is not None and s2[4] > 0 and s2[5] == 0   # anunció: 0 peers
+    dropped = s1 is None and s2 is None and _eng_process_up(engine)
     delta = s2[3] - s1[3] if s1 is not None and s2 is not None else 0
-    if (tried or deaf) and delta < _ENG_MIN_DELTA:
+    if (tried or deaf or dropped) and delta < _ENG_MIN_DELTA:
         _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
         _ENG_ALIVE.pop(ih.lower(), None)
         log_ev('engine_dead', ih=ih[:12], delta=delta,
-               tries=max(s1[1] if s1 else 0, s2[1] if s2 else 0))
+               tries=max(s1[1] if s1 else 0, s2[1] if s2 else 0),
+               dropped=dropped)
 
 
 def _engine_url():

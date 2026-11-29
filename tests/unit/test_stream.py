@@ -2255,9 +2255,10 @@ class TestEngineVerdict(unittest.TestCase):
         S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._d)
         S._ENG_ALIVE.clear(); S._ENG_ALIVE.update(self._a)
 
-    def _check(self, *samples):
+    def _check(self, *samples, up=False):
         with mock.patch.object(S, '_ENG_CHECK_S', 0), \
-                mock.patch.object(S, '_eng_stats', side_effect=list(samples)):
+                mock.patch.object(S, '_eng_stats', side_effect=list(samples)), \
+                mock.patch.object(S, '_eng_process_up', return_value=up):
             S._eng_stats_check('http://eng:8080', self.IH, 0)
 
     def test_dead_no_viable(self):
@@ -2312,12 +2313,21 @@ class TestEngineVerdict(unittest.TestCase):
 
     def test_check_inconcluso_sin_marca(self):
         """tries<10 y sin anuncio completado -> inconcluso; stats ausente
-        igual (se reevalúa en el siguiente warm)."""
+        con proceso caído igual (se reevalúa en el siguiente warm)."""
         self._check((0, 3, 0, 0, 0, 0), (0, 8, 0, 0, 0, 0))
         self.assertNotIn(self.IH, S._ENG_DEAD)
         self.assertNotIn(self.IH, S._ENG_ALIVE)
-        self._check(None, None)                              # evictado/err
+        self._check(None, None)                              # proceso caído
         self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_check_dropped_muerto(self):
+        """Stats evictadas en ambas muestras pero el proceso engine vivo ->
+        el engine soltó el ih por inservible (peerSearch acotado lo evicta
+        en segundos) = DEAD. Proceso caído -> inconcluso (lo cubre el
+        watchdog, no el veredicto)."""
+        self._check(None, None, up=True)
+        self.assertIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
 
     def test_check_delta_vivo_no_muere(self):
         """conns<=2 pero moviendo >=4MB/20s -> inconcluso, nunca DEAD."""
@@ -2344,6 +2354,43 @@ class TestEngineVerdict(unittest.TestCase):
         self.assertLessEqual(len(S._ENG_DEAD), 1050)
         self.assertLessEqual(len(S._ENG_ALIVE), 1050)
         self.assertIn(f'{2099:040x}', S._ENG_DEAD)           # conserva reciente
+
+    def _tor_row(self, ih):
+        return {'infoHash': ih, 'name': 'n', 'title': 'F.1080p.WEB-DL 300seeds'}
+
+    def test_gone_filtra_veredicto_vivo(self):
+        """Veredicto DEAD vigente -> el stream sale de la lista del todo:
+        el pin LAST USED del cliente recorona el último pick si la card
+        sigue servida (caso real: batch 918 tries/0 conns repick cada ep).
+        Sin veredicto el ih sigue servido (degradado a lo sumo)."""
+        dead = (1, 49, 59_000, 13_000_000, 4, 286)
+        dead2 = (1, 60, 61_000, 14_000_000, 5, 286)
+        rows = [self._tor_row(self.IH), {'url': 'http://a', 'name': 'ok',
+                                         'title': 'G.1080p 50seeds'}]
+        self.assertEqual(len(S._rows_out(rows)), 2)          # sin veredicto: 2
+        self._check(dead, dead2)                             # veredicto DEAD
+        self.assertTrue(S._eng_dead_gone(self.IH))
+        out = S._rows_out(rows)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['name'], 'ok')
+
+    def test_gone_expira_con_ttl_y_alive_limpia(self):
+        """El filtro vive con el veredicto (TTL 30min) y un ALIVE lo limpia:
+        un ih que revuelve no queda condenado para siempre."""
+        S._ENG_DEAD[self.IH] = time.time() - 1801            # veredicto caduco
+        self.assertFalse(S._eng_dead_gone(self.IH))          # TTL manda
+        S._ENG_DEAD[self.IH] = time.time()
+        self.assertTrue(S._eng_dead_gone(self.IH))
+        self._check((7, 30, 4_000_000, 5_000_000, 4, 300))   # ALIVE 1ª muestra
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+        self.assertFalse(S._eng_dead_gone(self.IH))
+
+    def test_veredicto_invalida_memo_pipe(self):
+        """Un veredicto nuevo entra en la firma del pipeline — sin él el memo
+        _OUT_C serviría el ih muerto hasta el próximo collect."""
+        s1 = S._pipe_sig()
+        S._ENG_DEAD[self.IH] = time.time()
+        self.assertNotEqual(s1, S._pipe_sig())
 
     def test_media_url_inyecta_dht(self):
         """tr=dht:<ih> siempre — canal DHT de respaldo (los engines por URL

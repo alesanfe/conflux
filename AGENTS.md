@@ -242,8 +242,11 @@ codificar la tupla discriminadora `(fuente, tipo, id)` — el cid es
   stats.json: ALIVE si conns>2 o speed≥200KB/s; DEAD si intentó (tries≥10) y
   movió <4MB/20s, o anunció y ningún tracker devolvió peers (sordo). tries<10,
   found>0 sin dial, o stats nulo = inconcluso. DEAD → `_viable_stream` False
-  → tier 2 (abajo, no filtrado). TTL 30min (swarms reviven); solo en memoria
-  (reboot de conflux = slate limpio).
+  y además FILTRADO de `_rows_out` (degradar no bastaba: el pin 'LAST USED'
+  del cliente recorona el último pick si la card sigue servida). Los veredictos
+  entran en `_pipe_sig` → el filtro aplica al siguiente request, no al próximo
+  collect. `_engine_warm` salta ih muertos (no realimentar descubrimiento).
+  TTL 30min (swarms reviven); solo en memoria (reboot de conflux = slate limpio).
 
 ## Decisiones vigentes
 
