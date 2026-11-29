@@ -2195,6 +2195,24 @@ class TestEngineWarm(unittest.TestCase):
         finally:
             undo()
 
+    def test_warm_salta_engine_dead(self):
+        """Un ih probado inservible (_ENG_DEAD) no recrea engine — no
+        realimenta el flood del swarm débil; el resto del top sí calienta."""
+        from tests import cfg_swap
+        dead = dict(S._ENG_DEAD)
+        S._ENG_DEAD.clear()
+        S._ENG_DEAD['a' * 40] = S._st.CLOCK.time()
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm([self._tor('a' * 40), self._tor('b' * 40)])
+                m.assert_called_once()
+                self.assertIs(m.call_args.args[2]['infoHash'], 'b' * 40)
+            self.assertNotIn(('a' * 40, 0), S._WARM_C)
+        finally:
+            undo()
+            S._ENG_DEAD.clear(); S._ENG_DEAD.update(dead)
+
     def test_next_ep_precollect_sin_cascada(self):
         """Maratón: E -> pre-collect de E+1 con _pre=True (no encadena E+2);
         dedup 15min por sid; solo series tt*."""

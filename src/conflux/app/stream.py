@@ -924,6 +924,8 @@ def _engine_warm(streams):
         ih = s.get('infoHash')
         if not isinstance(ih, str) or len(ih) != 40:
             continue                                  # http/usenet: sin engine
+        if _eng_dead(ih):
+            continue                # probado inservible: no recrear el engine
         k = (ih.lower(), s.get('fileIdx', 0))
         if k in _WARM_PEND or now - _WARM_C.get(k, 0) < _WARM_TTL:
             continue                                  # ya caliente/en vuelo
