@@ -2116,3 +2116,60 @@ class TestEngineWarm(unittest.TestCase):
         self.assertIn('/' + 'a' * 40 + '/0?', seen['url'])
         self.assertIn('tr=tracker%3A', seen['url'])
         self.assertNotIn(('a' * 40, 0), S._WARM_PEND)   # finally: desbloqueado
+
+
+class TestTranscodeMarks(unittest.TestCase):
+    """STR-007: audio hostil -> HLS transcodificado del engine (/hlsv2)."""
+
+    def test_tier_transcode_entre_viable_y_muerto(self):
+        from tests import cfg_swap
+        def mk(n, t, sd, ih):
+            return ({'name': n, 'title': t, 'infoHash': ih},
+                    '1080P', sd, 1.0, 0, {'es': False}, 's')
+        rows = [mk('aac', 'AAC', 20, 'a' * 40),
+                mk('dd', 'DD+', 500, 'b' * 40),          # hostil vivo -> tier1
+                mk('dead', 'AAC', 3, 'c' * 40)]          # vivo? no -> tier2
+        _, undo = cfg_swap(engine_url='http://eng:8080',
+                           public_base='https://x', stream_sort=['seeds'])
+        try:
+            names = [s['name'] for s in S._rows_out(rows)]
+            self.assertEqual(names, ['aac', 'dd', 'dead'])
+        finally:
+            undo()
+
+    def test_hostil_muerto_sigue_tier2(self):
+        """DD+ con 3 seeds: transcode no salva un swarm muerto."""
+        from tests import cfg_swap
+        _, undo = cfg_swap(engine_url='http://eng:8080',
+                           public_base='https://x')
+        try:
+            s = {'infoHash': 'a' * 40, 'title': 'DD+'}
+            self.assertEqual(S._rank_tier(s, 3, 0), 2)
+            self.assertEqual(S._rank_tier(s, 500, 0), 1)
+        finally:
+            undo()
+
+    def test_marks_reescribe_url_y_no_muta_cache(self):
+        from tests import cfg_swap
+        orig = {'name': 't', 'title': 'DD+', 'infoHash': 'a' * 40,
+                'fileIdx': 3, 'sources': ['tracker:udp://t:1/a', 'peer:x']}
+        _, undo = cfg_swap(engine_url='http://eng:8080',
+                           public_base='https://x')
+        try:
+            out = [orig]
+            S._transcode_marks(out)
+            s2 = out[0]
+            self.assertNotIn('infoHash', s2)
+            self.assertNotIn('sources', s2)
+            self.assertIn('/hlsv2/t/master.m3u8?mediaURL=', s2['url'])
+            self.assertTrue(s2['url'].startswith('https://x/'))
+            self.assertIn('tr%3Dtracker%253A', s2['url'])   # tr doble-encodeado
+            self.assertIn('TC', s2['name'])
+            self.assertEqual(orig.get('infoHash'), 'a' * 40)  # fila cache intacta
+        finally:
+            undo()
+
+    def test_marks_off_sin_engine(self):
+        s = {'infoHash': 'a' * 40, 'title': 'DD+', 'name': 'x'}
+        S._transcode_marks([s])                          # engine_url vacío
+        self.assertNotIn('url', s)

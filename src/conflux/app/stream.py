@@ -426,6 +426,25 @@ def _audio_hostil(out):
         (out.get('title') or '') + ' ' + (out.get('name') or '')))
 
 
+def _transcode_on():
+    """Transcode de audio hostil via engine /hlsv2 — requiere engine_url
+    (interna, la resuelve el engine como mediaURL) y una base pública
+    por la que el navegador alcance /hlsv2/."""
+    return bool(cfg._cfgget('engine_transcode', True)
+                and _engine_url() and _st._public_base())
+
+
+def _rank_tier(out, seeds, cached):
+    """0 = reproducible directo; 1 = audio hostil salvado por transcode
+    (solo si el swarm vive — un transcode sobre torrent muerto no sirve);
+    2 = inviable. Tiers: viables > transcodificables > inviables."""
+    if (isinstance(out, dict) and out.get('infoHash')
+            and _audio_hostil(out)):
+        alive = seeds >= _MIN_SEEDS or (bool(cached) and bool(_db_cfgs()))
+        return 1 if (alive and _transcode_on()) else 2
+    return 0 if _viable_stream(out, seeds, cached) else 2
+
+
 def _viable_stream(out, seeds, cached=0):
     """¿Puede reproducirse? url/directo siempre (sin swarm); torrent solo si
     reporta ≥_MIN_SEEDS o está cached CON debrid configurado — el flag '☁️'
@@ -504,7 +523,7 @@ def _rowkey(r, pat=None):
     corona aunque tenga más seeds (STR-004/006)."""
     if pat is None:
         pat = _pref_pat()
-    return (not _viable_stream(r[0], r[2], r[4]),
+    return (_rank_tier(r[0], r[2], r[4]),
             -RANK.get(r[1], 0), -r[4], -_qscore(r[5] if len(r) > 5 else {}),
             -_seed_score(r, pat), (_size_band(r[3]), -r[3]))
 
@@ -562,14 +581,14 @@ def _rows_out(rows):
     order = _sort_order()
     pat = _pref_pat()                                    # 1 vez por sort: antes por fila
     if order == _SORT_DEF:                               # caso común: key plana, sin dispatch
-        rr.sort(key=lambda r: (not _viable_stream(r[0], r[2], r[4]),
+        rr.sort(key=lambda r: (_rank_tier(r[0], r[2], r[4]),
                                -RANK.get(r[1], 0), -r[4], -r[5],
                                -(r[2] + (_pref_hit(r[0], pat)
                                         if _viable_stream(r[0], r[2], r[4])
                                         else 0)),
                                (_size_band(r[3]), -r[3])))
     else:
-        rr.sort(key=lambda r: (not _viable_stream(r[0], r[2], r[4]),) + tuple(
+        rr.sort(key=lambda r: (_rank_tier(r[0], r[2], r[4]),) + tuple(
             -(r[2] + (_pref_hit(r[0], pat)
                       if _viable_stream(r[0], r[2], r[4]) else 0))
             if o == 'seeds' else _SORT_FNS[o](r)
@@ -659,17 +678,24 @@ def _engine_url():
     return (cfg._cfgget('engine_url') or '').rstrip('/')
 
 
+def _engine_media_url(engine, s):
+    """/{ih}/{fi}?tr=… — la url que el engine resuelve internamente para
+    warm y transcode (los hints de trackers siembran su lista)."""
+    ih, fi = s['infoHash'], s.get('fileIdx', 0)
+    trs = '&'.join('tr=' + urllib.parse.quote(u)
+                   for u in (s.get('sources') or [])
+                   if isinstance(u, str) and u.startswith('tracker:'))
+    return f"{engine}/{ih}/{fi}" + (f"?{trs}" if trs else '')
+
+
 def _engine_warm_one(engine, s):
     """GET Range 0-0 al engine: precalienta announce+conexiones+metadata y
     la primera pieza del stream top — cuando el usuario da a play el TTFB
     es ~1-2s en vez de 5-15s. Coste: ~1 pieza de bajada por warm."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
     try:
-        trs = '&'.join('tr=' + urllib.parse.quote(u)
-                       for u in (s.get('sources') or [])
-                       if isinstance(u, str) and u.startswith('tracker:'))
-        url = f"{engine}/{ih}/{fi}" + (f"?{trs}" if trs else '')
-        req = urllib.request.Request(url, headers={'Range': 'bytes=0-0'})
+        req = urllib.request.Request(_engine_media_url(engine, s),
+                                     headers={'Range': 'bytes=0-0'})
         with urllib.request.urlopen(req, timeout=_WARM_TIMEOUT) as r:  # nosec B310 — url propia
             r.read(64)                                # fuerza metadata+pieza 0
         log_ev('engine_warm_ok', ih=ih[:12])
@@ -677,6 +703,30 @@ def _engine_warm_one(engine, s):
         log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])
     finally:
         _WARM_PEND.discard((ih, fi))
+
+
+def _transcode_marks(streams):
+    """Audio hostil + engine: reescribe el stream a la playlist HLS del
+    engine (/hlsv2/<id>/master.m3u8?mediaURL=…): sale h264+AAC fMP4 —
+    el navegador lo decodifica todo. mediaURL usa engine_url (interna);
+    el master lo pide el navegador por la base pública (nginx lo
+    proxifica al engine). Dict copiado: el caché comparte filas."""
+    if not _transcode_on():
+        return
+    engine, pub = _engine_url(), _st._public_base()
+    for i, s in enumerate(streams):
+        if not (isinstance(s, dict) and s.get('infoHash')
+                and _audio_hostil(s)):
+            continue
+        media = urllib.parse.quote(_engine_media_url(engine, s), safe='')
+        s2 = dict(s)
+        for k in ('infoHash', 'fileIdx', 'sources', 'behaviorHints'):
+            s2.pop(k, None)
+        s2['url'] = (f"{pub}/hlsv2/t/master.m3u8?mediaURL={media}"
+                     '&maxAudioChannels=2')
+        s2['name'] = (s2.get('name') or '') + ' TC'
+        streams[i] = s2
+        log_ev('engine_transcode', ih=s['infoHash'][:12])
 
 
 def _engine_warm(streams):
@@ -717,6 +767,7 @@ def handle_stream(stype, sid):
         _url_health(out)                           # veredicto muerto filtra también el caché
         _hash_health(out)                          # veredictos scrape: filtran también el caché
         _engine_warm(out)                          # precalienta el top en el engine
+        _transcode_marks(out)                      # audio hostil -> HLS del engine
         return {'streams': out}
     state = _ensure_collect(key)
     state['done'].wait(STREAM_BUDGET)
@@ -735,6 +786,7 @@ def handle_stream(stype, sid):
     _url_health(out)                                         # HEAD async a streams http
     _hash_health(out)                                        # infoHash sin swarm ni hints fuera
     _engine_warm(out)                                        # precalienta el top en el engine
+    _transcode_marks(out)                                    # audio hostil -> HLS del engine
     return {'streams': out}
 
 
