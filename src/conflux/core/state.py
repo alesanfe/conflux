@@ -369,7 +369,7 @@ _rtime: dict = {}            # ruta -> (n, total_ms, max_ms) — latencia del se
 
 _rts: dict = {}            # ruta -> deque(ultimas 512 latencias) — histograma p50/p95/p99
 
-_SERVED: dict = {}            # fuente -> {'n': streams aportados, 'res': {res: n}} — quién aporta de verdad
+_SERVED: dict = {}            # fuente -> {'n': streams aportados, 'res': {res: n}, 'ewma': filas únicas/collect} — quién aporta de verdad
 
 def _atomic_json(path, obj):
     """Escribe JSON de forma atómica y durable (CONFLUX-043): tmp en el mismo

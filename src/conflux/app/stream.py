@@ -48,6 +48,9 @@ _slock    = threading.Lock()
 
 _RE_LIMIT  = re.compile(r'daily limit|limit reached|link limit|quota', re.IGNORECASE)
 
+_WORTH_T       = 1.2    # tras esto solo se espera a fuentes que aportan
+_WAIT_MIN_EWMA = 10.0   # ewma de filas únicas que hace a una fuente "esperable"
+
 def _collect_skip(i, stype, sid, dis):
     """Por qué NO consultar la fuente i (skip blando), o None si toca fetch.
     dis viene capturado del hilo del request: _PROF es thread-local y los
@@ -207,6 +210,15 @@ def _collect_sc(name, stype, sid):
     return name, ss, len(ss)
 
 
+def _worth_wait(pend):
+    """¿Merece la pena esperar a lo pendiente? Solo si alguna fuente aún sin
+    responder aporta históricamente filas únicas (ewma en _SERVED). Las que
+    nunca aportan (muertas, siempre-duplicadas, cold-start lento) no detienen
+    el release — sus filas caen igualmente al caché para la siguiente vista."""
+    return any((_SERVED.get(nm) or {}).get('ewma', _WAIT_MIN_EWMA) >= _WAIT_MIN_EWMA
+               for nm in tuple(pend.values()))   # copia: el loop popea a la vez
+
+
 def _collect(key, state):
     stype, sid, dis = key                     # dis: sources_disabled efectivo (perfil)
     sid = _resolve_sid(stype, sid)            # kitsu/mal -> imdb para las fuentes
@@ -215,23 +227,26 @@ def _collect(key, state):
         _PROF.name, _PROF.cfg, _PROF.shared = prof     # collect (norm_sig, es_pat,
     t = None                                           # pref_pat) leen el global
     try:
-        futs = [_POOL.submit(_collect_one, i, stype, sid, dis) for i in range(len(SOURCES))]
-        futs.append(_POOL.submit(_collect_tz, stype, sid))     # indexer en paralelo: no como straggler en finally
-        futs.append(_POOL.submit(_collect_zl, stype, sid))     # zilean (DMM cacheados): idem
-        futs.append(_POOL.submit(_collect_nz, stype, sid, state.get('prof')))  # perfil propagado: claves del link aplican
-        futs.append(_POOL.submit(_collect_en, stype, sid))     # easynews (usenet directo): idem
-        futs += [_POOL.submit(_collect_sc, nm, stype, sid)     # scrapers integrados (yts/eztv/nyaa)
-                 for nm in _scraper_names()]
-        pending = len(futs)
+        jobs = [(SOURCES[i].name, _POOL.submit(_collect_one, i, stype, sid, dis))
+                for i in range(len(SOURCES))]
+        jobs += [('Torznab', _POOL.submit(_collect_tz, stype, sid)),
+                 ('Zilean', _POOL.submit(_collect_zl, stype, sid)),
+                 ('Newznab', _POOL.submit(_collect_nz, stype, sid, state.get('prof'))),
+                 ('Easynews', _POOL.submit(_collect_en, stype, sid))]
+        jobs += [(nm, _POOL.submit(_collect_sc, nm, stype, sid))
+                 for nm in _scraper_names()]                   # scrapers integrados (yts/eztv/nyaa)
+        futs = [f for _, f in jobs]
+        pend = {f: nm for nm, f in jobs}                       # fut -> nombre: quién cuelga
+        t0 = _st.CLOCK.time()
 
-        def _nearly_done():                                    # ~2s: si solo cuelgan stragglers
-            if pending <= 3:                                   # (típicos muertos/cold-start),
-                state['done'].set()                            # despertar: waiters ya tienen ~todo
-        t = threading.Timer(2.0, _nearly_done)
+        def _early_done():                                     # ~1.2s: si solo cuelgan fuentes
+            if not _worth_wait(pend):                          # que no aportan, despertar —
+                state['done'].set()                            # waiters ya tienen el grueso
+        t = threading.Timer(_WORTH_T, _early_done)
         t.daemon = True
         t.start()
         for f in as_completed(futs):
-            pending -= 1
+            pend.pop(f, None)
             try:
                 name, streams, usable = f.result()
             except Exception as e:                              # noqa: BLE001 — el worker puede lanzar cualquier cosa
@@ -239,7 +254,13 @@ def _collect(key, state):
                 continue
             state['contrib'][name] = usable                     # por collect: sin mezclas
             with state['lock']:
+                n0 = len(state['rows'])
                 _collect_merge(state, name, streams, checked=True)
+                added = len(state['rows']) - n0                 # valor real: filas únicas
+                sv = _SERVED.setdefault(name, {'n': 0, 'res': {}})
+                sv['ewma'] = round(0.7 * sv.get('ewma', added) + 0.3 * added, 1)
+            if _st.CLOCK.time() - t0 >= _WORTH_T:              # aportante grande recién
+                _early_done()                                  # aterrizado -> soltar si queda paja
     finally:
         if t:                                                   # collect rápido: suelta el timer
             t.cancel()

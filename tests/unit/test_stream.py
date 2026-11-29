@@ -1184,8 +1184,10 @@ class TestCollectInternals(unittest.TestCase):
         self.assertEqual(len(err), 100)
         self.assertNotIn(('movie', 'tt1', ()), S._inflight)
 
-    def test_nearly_done_solo_con_3_stragglers(self):
-        """El timer despierta solo cuando quedan <=3: ni antes ni con 4."""
+    def test_early_done_solo_si_pendientes_no_aportan(self):
+        """El timer suelta solo cuando ningún pendiente aporta (ewma baja en
+        _SERVED): con una fuente valiosa aún colgando espera; sin ella, suelta
+        aunque queden stragglers."""
         timers = []
 
         class FT:
@@ -1204,25 +1206,32 @@ class TestCollectInternals(unittest.TestCase):
             cb = timers[0]
             for i, f in enumerate(fs):
                 yield f
-                pend = len(fs) - (i + 1)
-                if pend == 4:
-                    cb()                                   # 4 pendientes: no despierta
+                if i == 3:                              # pend = [Newznab, Easynews]
+                    cb()                                # Easynews aporta -> no despierta
                     self.assertFalse(state['done'].is_set())
-                if pend == 3:
-                    cb()                                   # 3 pendientes: despierta
+                if i == 5:                              # pend vacío -> despierta
+                    cb()
                     self.assertTrue(state['done'].is_set())
 
+        sv = dict(S._SERVED)
+        S._SERVED.update({'Newznab': {'n': 0, 'res': {}, 'ewma': 0},
+                          'Easynews': {'n': 0, 'res': {}, 'ewma': 50},
+                          'Torznab': {'n': 0, 'res': {}, 'ewma': 0},
+                          'Zilean': {'n': 0, 'res': {}, 'ewma': 0}})
         faketh = type('T', (), {'Timer': FT, 'Event': threading.Event,
                                 'Lock': threading.Lock, 'Thread': threading.Thread})
-        with mock.patch.object(S, 'SOURCES',
-                               [_Src('A', 'http://a'), _Src('B', 'http://b')]), \
-             mock.patch.object(S, 'threading', faketh), \
-             mock.patch.object(S, '_scraper_names', return_value=[]), \
-             mock.patch.object(S, '_resolve_sid', side_effect=lambda t, i: i), \
-             mock.patch.object(S._POOL, 'submit',
-                               side_effect=lambda *a: _Fut(results.pop(0))), \
-             mock.patch.object(S, 'as_completed', side_effect=fake_ac):
-            S._collect(('movie', 'tt2', ()), state)
+        try:
+            with mock.patch.object(S, 'SOURCES',
+                                   [_Src('A', 'http://a'), _Src('B', 'http://b')]), \
+                 mock.patch.object(S, 'threading', faketh), \
+                 mock.patch.object(S, '_scraper_names', return_value=[]), \
+                 mock.patch.object(S, '_resolve_sid', side_effect=lambda t, i: i), \
+                 mock.patch.object(S._POOL, 'submit',
+                                   side_effect=lambda *a: _Fut(results.pop(0))), \
+                 mock.patch.object(S, 'as_completed', side_effect=fake_ac):
+                S._collect(('movie', 'tt2', ()), state)
+        finally:
+            S._SERVED.clear(); S._SERVED.update(sv)
         self.assertTrue(state['done'].is_set())
 
 
@@ -1724,7 +1733,7 @@ class TestContratoFino(unittest.TestCase):
              mock.patch.object(S._POOL, 'submit', side_effect=lambda *a: _Fut(('x', [], 0))), \
              mock.patch.object(S, 'as_completed', side_effect=lambda fs, **k: fs):
             S._collect(('movie', 'tt5', ()), state)
-        self.assertEqual(timers[0].d, 2.0)
+        self.assertEqual(timers[0].d, S._WORTH_T)
         self.assertIs(timers[0].daemon, True)
 
     def test_thread_daemon(self):
