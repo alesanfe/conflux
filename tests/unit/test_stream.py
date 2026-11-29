@@ -2255,10 +2255,9 @@ class TestEngineVerdict(unittest.TestCase):
         S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._d)
         S._ENG_ALIVE.clear(); S._ENG_ALIVE.update(self._a)
 
-    def _check(self, *samples, up=False):
+    def _check(self, *samples):
         with mock.patch.object(S, '_ENG_CHECK_S', 0), \
-                mock.patch.object(S, '_eng_stats', side_effect=list(samples)), \
-                mock.patch.object(S, '_eng_process_up', return_value=up):
+                mock.patch.object(S, '_eng_stats', side_effect=list(samples)):
             S._eng_stats_check('http://eng:8080', self.IH, 0)
 
     def test_dead_no_viable(self):
@@ -2320,13 +2319,13 @@ class TestEngineVerdict(unittest.TestCase):
         self._check(None, None)                              # proceso caído
         self.assertNotIn(self.IH, S._ENG_DEAD)
 
-    def test_check_dropped_muerto(self):
-        """Stats evictadas en ambas muestras pero el proceso engine vivo ->
-        el engine soltó el ih por inservible (peerSearch acotado lo evicta
-        en segundos) = DEAD. Proceso caído -> inconcluso (lo cubre el
-        watchdog, no el veredicto)."""
-        self._check(None, None, up=True)
-        self.assertIn(self.IH, S._ENG_DEAD)
+    def test_check_dropped_inconcluso(self):
+        """Stats evictadas NO son firma de ih muerto: cuando el engine se
+        ensordece global evicta TODO (falso positivo masivo real — marcó
+        DEAD hasta swarms de 500 seeds sanos). Ausente = inconcluso; la
+        sordera global la caza el watchdog, no el veredicto por-hash."""
+        self._check(None, None)
+        self.assertNotIn(self.IH, S._ENG_DEAD)
         self.assertNotIn(self.IH, S._ENG_ALIVE)
 
     def test_check_delta_vivo_no_muere(self):
