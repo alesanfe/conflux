@@ -940,7 +940,11 @@ def _engine_url():
     return (cfg._cfgget('engine_url') or '').rstrip('/')
 
 
-_ENG_MAX_TRS = 10           # cada fuente re-anuncia cada 30s+DNS: ~25 = tormenta
+_ENG_MAX_TRS = 5            # cada fuente re-anuncia cada 30s+DNS: la tormenta
+                            # de announces acumulados (engines x trackers) es lo
+                            # que reincide la sordera global — 5 bastan: los
+                            # top trackers llevan el grueso del swarm y dht:
+                            # cubre el descubrimiento residual
 
 
 def _engine_trackers(s):

@@ -2592,7 +2592,8 @@ class TestEngineVerdict(unittest.TestCase):
     def test_media_url_inyecta_dht(self):
         """tr=dht:<ih> siempre — canal DHT de respaldo (los engines por URL
         no lo traen de serie); .local fuera (irresoluble, announce eterno);
-        tope 10 trackers (re-anuncian cada 30s + DNS por fuente)."""
+        tope _ENG_MAX_TRS trackers (re-anuncian cada 30s + DNS por fuente
+        — la tormenta acumulada reincide la sordera global del engine)."""
         s = {'infoHash': self.IH, 'fileIdx': 1,
              'sources': (['tracker:udp://retracker.local/announce']
                          + ['tracker:udp://t%d.example/announce' % i
@@ -2600,7 +2601,7 @@ class TestEngineVerdict(unittest.TestCase):
         u = S._engine_media_url('http://eng:8080', s)
         self.assertIn(f'{self.IH}/1?tr=dht%3A{self.IH}', u)
         self.assertNotIn('retracker.local', u)
-        self.assertEqual(u.count('tr=tracker%3A'), 10)
+        self.assertEqual(u.count('tr=tracker%3A'), S._ENG_MAX_TRS)
         s2 = {'infoHash': self.IH, 'fileIdx': 0, 'sources': []}
         self.assertEqual(S._engine_media_url('http://eng:8080', s2),
                          f'http://eng:8080/{self.IH}/0?tr=dht%3A{self.IH}')
