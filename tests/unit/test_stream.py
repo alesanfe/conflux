@@ -2173,7 +2173,8 @@ class TestEngineWarm(unittest.TestCase):
                 seen['url'], seen['range'] = u, (headers or {}).get('Range')
                 return _R()
         s = self._tor()
-        with mock.patch.object(S, '_session', return_value=_Sess()):
+        with mock.patch.object(S, '_session', return_value=_Sess()), \
+                mock.patch.object(S._POOL_WARM, 'submit'):   # no check real a eng:8080
             S._engine_warm_one('http://eng:8080', s)
         self.assertEqual(seen['range'], 'bytes=0-1048575')
         self.assertIn('/' + 'a' * 40 + '/0?', seen['url'])
@@ -2220,6 +2221,129 @@ class TestEngineWarm(unittest.TestCase):
         finally:
             S._NEXT_C.clear()
             undo()
+
+
+class TestEngineVerdict(unittest.TestCase):
+    """STR-008: veredicto engine por stats.json — torrent que el engine no
+    consigue servir (swarm débil/wire muerto) se degrada aunque el indexer
+    jure seeds. Caso real: batch con 186 seeds reportados y 59KB/s."""
+    IH = 'a' * 40
+
+    def setUp(self):
+        self._d, self._a = dict(S._ENG_DEAD), dict(S._ENG_ALIVE)
+        S._ENG_DEAD.clear(); S._ENG_ALIVE.clear()
+
+    def tearDown(self):
+        S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._d)
+        S._ENG_ALIVE.clear(); S._ENG_ALIVE.update(self._a)
+
+    def _check(self, *samples):
+        with mock.patch.object(S, '_ENG_CHECK_S', 0), \
+                mock.patch.object(S, '_eng_stats', side_effect=list(samples)):
+            S._eng_stats_check('http://eng:8080', self.IH, 0)
+
+    def test_dead_no_viable(self):
+        now = time.time()
+        ih = {'infoHash': self.IH}
+        S._ENG_DEAD[self.IH] = now
+        self.assertFalse(S._viable_stream(ih, 500))          # seeds no rescata
+        self.assertTrue(S._viable_stream({'infoHash': 'b' * 40}, 500))
+        self.assertTrue(S._viable_stream({'url': 'http://x'}, 0))
+        S._ENG_DEAD[self.IH] = now - 1801                    # veredicto caduco
+        self.assertTrue(S._viable_stream(ih, 500))
+
+    def test_dead_normaliza_case(self):
+        S._ENG_DEAD[self.IH] = time.time()
+        self.assertTrue(S._eng_dead(self.IH.upper()))
+
+    def test_check_muerto_dos_muestras(self):
+        """tries>=10 + ~0 bytes en 20s -> DEAD aunque conecte 1-2 peers."""
+        self._check((1, 49, 59_000, 13_000_000, 4, 286),     # conns1 ~59KB/s
+                    (1, 60, 61_000, 14_000_000, 5, 286))     # +1MB/20s
+        self.assertIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
+
+    def test_check_sordo_muerto(self):
+        """Anunció a sus trackers y ninguno devolvió peers (sordo / swarm
+        vacío — caso real: 25 trackers, req>=4, found=0) -> DEAD aunque
+        tries==0. Peers encontrados pero sin marcar aún = inconcluso."""
+        self._check((0, 0, 0, 0, 4, 0), (0, 0, 0, 0, 5, 0))
+        self.assertIn(self.IH, S._ENG_DEAD)
+        S._ENG_DEAD.clear()
+        self._check((0, 2, 0, 0, 4, 57), (0, 4, 0, 0, 5, 57))  # found, sin dial
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
+
+    def test_check_vivo_primera_muestra(self):
+        """conns>2 o speed>=200K en cualquier muestra -> ALIVE y limpia DEAD."""
+        S._ENG_DEAD[self.IH] = time.time()
+        with mock.patch.object(S, '_ENG_CHECK_S', 0), \
+                mock.patch.object(S, '_eng_stats',
+                                  side_effect=[(7, 30, 4_000_000,
+                                                5_000_000, 4, 300)]) as m:
+            S._eng_stats_check('http://eng:8080', self.IH, 0)
+        m.assert_called_once()                               # no hace falta 2ª
+        self.assertIn(self.IH, S._ENG_ALIVE)
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_check_vivo_segunda_muestra(self):
+        self._check((0, 5, 0, 0, 1, 0),                      # arrancando
+                    (9, 30, 900_000, 3_000_000, 4, 200))     # despegó
+        self.assertIn(self.IH, S._ENG_ALIVE)
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_check_inconcluso_sin_marca(self):
+        """tries<10 y sin anuncio completado -> inconcluso; stats ausente
+        igual (se reevalúa en el siguiente warm)."""
+        self._check((0, 3, 0, 0, 0, 0), (0, 8, 0, 0, 0, 0))
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
+        self._check(None, None)                              # evictado/err
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_check_delta_vivo_no_muere(self):
+        """conns<=2 pero moviendo >=4MB/20s -> inconcluso, nunca DEAD."""
+        self._check((2, 20, 150_000, 1_000_000, 4, 30),
+                    (2, 25, 160_000, 6_000_000, 5, 30))      # +5MB/20s
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
+
+    def test_stats_none_si_no_dict(self):
+        class _R:
+            def json(self): return None                      # 'null' evictado
+        class _Sess:
+            def get(self, u, timeout=0): return _R()
+        with mock.patch.object(S, '_session', return_value=_Sess()):
+            self.assertIsNone(S._eng_stats('http://eng:8080', self.IH, 0))
+        with mock.patch.object(S, '_session', side_effect=OSError):
+            self.assertIsNone(S._eng_stats('http://eng:8080', self.IH, 0))
+
+    def test_prune_acota(self):
+        for i in range(2100):
+            S._ENG_DEAD[f'{i:040x}'] = float(i)
+            S._ENG_ALIVE[f'{i:040x}'] = float(i)
+        S._eng_prune()
+        self.assertLessEqual(len(S._ENG_DEAD), 1050)
+        self.assertLessEqual(len(S._ENG_ALIVE), 1050)
+        self.assertIn(f'{2099:040x}', S._ENG_DEAD)           # conserva reciente
+
+    def test_warm_encola_check(self):
+        """_engine_warm_one, tras el warm, encola el veredicto en ~20s."""
+        class _Raw:
+            def read(self, n, decode_content=False): return b'x'
+        class _R:
+            raw = _Raw()
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False): return _R()
+        s = {'infoHash': self.IH, 'fileIdx': 2, 'sources': []}
+        with mock.patch.object(S, '_session', return_value=_Sess()), \
+                mock.patch.object(S._POOL_WARM, 'submit') as m:
+            S._engine_warm_one('http://eng:8080', s)
+        m.assert_called_once()
+        fn, eng, ih, fi = m.call_args.args
+        self.assertIs(fn, S._eng_stats_check)
+        self.assertEqual((eng, ih, fi), ('http://eng:8080', self.IH, 2))
 
 
 class TestTranscodeMarks(unittest.TestCase):

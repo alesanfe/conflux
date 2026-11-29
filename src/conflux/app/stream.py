@@ -499,6 +499,8 @@ def _viable_stream(out, seeds, cached=0):
         return False                                    # audio indecodificable
     if not (isinstance(out, dict) and out.get('infoHash')):
         return True                                     # http/usenet: sin P2P
+    if _eng_dead(out['infoHash']):                      # engine no llega al swarm
+        return False
     return seeds >= _MIN_SEEDS or (bool(cached) and bool(_db_cfgs()))
 
 
@@ -717,6 +719,91 @@ _WARM_PEND: set = set()       # warms en vuelo — dedup entre requests seguidas
 _WARM_TTL = 900               # 15min: el engine suelta torrents idle
 _WARM_TIMEOUT = 25
 
+# ---- veredicto engine (stats.json post-warm): swarm que el engine no sirve ----
+_ENG_DEAD: dict = {}          # ih -> ts — engine intentó y apenas mueve bytes
+_ENG_ALIVE: dict = {}         # ih -> ts — engine sirviendo (conns>2|speed>=200K)
+_ENG_DEAD_TTL = 1800          # 30min: los swarms reviven; un veredicto no condena
+_ENG_CHECK_S = 20             # espera post-warm antes de leer stats.json
+_ENG_MIN_TRIES = 10           # tries por debajo = engine aún arrancando: inconcluso
+_ENG_MIN_SPEED = 200_000      # B/s — 1080p necesita ~250KB/s+; una sola muestra
+_ENG_MIN_DELTA = 4_000_000    # B en 20s — ~<200KB/s sostenido = no reproduce
+
+
+def _eng_dead(ih):
+    """¿Veredicto vigente de engine-incapaz para este infoHash? Solo se marca
+    tras probarlo contra el engine real (warm): los 'seeds' que reporta el
+    indexer no miden si ESTE engine llega a ese swarm (wire muerto / peers
+    inalcanzables — caso real: 286 tries, 0 conns)."""
+    ts = _ENG_DEAD.get(ih.lower() if isinstance(ih, str) else ih, 0)
+    return bool(ts) and _st.CLOCK.time() - ts < _ENG_DEAD_TTL
+
+
+def _eng_stats(engine, ih, fi):
+    """stats.json del engine -> (conns, tries, speed, down, reqs, found) o
+    None (evictado / error / payload no-dict). reqs/found = total de
+    numRequests/numFound de sus trackers — found==0 tras anunciar es la
+    firma de engine-sordo (o swarm realmente vacío: mismo veredicto)."""
+    try:
+        u = f"{engine}/{ih}/{fi}/stats.json"
+        d = _session(urllib.parse.urlsplit(u).netloc).get(u, timeout=6).json()
+        if not isinstance(d, dict):
+            return None                                     # 'null': evictado
+        srcs = [x for x in (d.get('sources') or []) if isinstance(x, dict)]
+        return (d.get('swarmConnections') or 0,
+                d.get('connectionTries') or 0,
+                d.get('downloadSpeed') or 0,
+                d.get('downloaded') or 0,
+                sum(x.get('numRequests') or 0 for x in srcs),
+                sum(x.get('numFoundUniq') or x.get('numFound') or 0
+                    for x in srcs))
+    except Exception:                                # noqa: BLE001 — best-effort
+        return None
+
+
+def _eng_alive(s):
+    """Muestra inequívocamente viva: >2 conexiones o bajando a >=200KB/s."""
+    return s is not None and (s[0] > 2 or s[2] >= _ENG_MIN_SPEED)
+
+
+def _eng_prune():
+    """Cota de los veredictos (dicts globales acotados, misma regla que
+    _url_prune): purga la mitad más vieja de cada dict."""
+    for d in (_ENG_DEAD, _ENG_ALIVE):
+        for k in sorted(d, key=d.get)[:len(d) // 2]:
+            d.pop(k, None)
+
+
+def _eng_stats_check(engine, ih, fi):
+    """Dos muestras a ~20s tras el warm: ALIVE si alguna muestra conexiones o
+    velocidad real; DEAD si el engine hizo su parte y el stream no es
+    reproducible — tries>=10 moviendo <4MB/20s (=<200KB/s sostenido; para
+    1080p hace falta ~250KB/s+, un swarm a 59KB/s nunca reproduce aunque
+    baje), o anunció a sus trackers y NINGUNO devolvió peers (sordo).
+    tries<10, found>0 sin dial aún, o stats ausente = inconcluso."""
+    if len(_ENG_DEAD) + len(_ENG_ALIVE) > 2000:
+        _eng_prune()
+    threading.Event().wait(_ENG_CHECK_S)
+    s1 = _eng_stats(engine, ih, fi)
+    if _eng_alive(s1):
+        _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
+        _ENG_DEAD.pop(ih.lower(), None)
+        return
+    threading.Event().wait(_ENG_CHECK_S)
+    s2 = _eng_stats(engine, ih, fi)
+    if _eng_alive(s2):
+        _ENG_ALIVE[ih.lower()] = _st.CLOCK.time()
+        _ENG_DEAD.pop(ih.lower(), None)
+        return
+    tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
+        or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
+    deaf = s2 is not None and s2[4] > 0 and s2[5] == 0   # anunció: 0 peers
+    delta = s2[3] - s1[3] if s1 is not None and s2 is not None else 0
+    if (tried or deaf) and delta < _ENG_MIN_DELTA:
+        _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
+        _ENG_ALIVE.pop(ih.lower(), None)
+        log_ev('engine_dead', ih=ih[:12], delta=delta,
+               tries=max(s1[1] if s1 else 0, s2[1] if s2 else 0))
+
 
 def _engine_url():
     """cfg.engine_url (vacío = feature off); normalizada sin slash final."""
@@ -752,6 +839,10 @@ def _engine_warm_one(engine, s):
         log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])
     finally:
         _WARM_PEND.discard((ih, fi))
+    try:
+        _POOL_WARM.submit(_eng_stats_check, engine, ih, fi)  # veredicto en ~20s
+    except Exception:                                 # noqa: BLE001 — pool cerrado
+        pass
 
 
 def _transcode_marks(streams):

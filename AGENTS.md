@@ -236,6 +236,14 @@ codificar la tupla discriminadora `(fuente, tipo, id)` — el cid es
   TTFB>50s) o cached CON debrid configurado (el '☁️' de upstream sin debrid
   no vale); url/http siempre viable. Un torrent inviable se ordena por seeds
   crudos — muere en el fondo, no en el top.
+- **Veredicto engine** (`_ENG_DEAD`/`_ENG_ALIVE`, `_eng_stats_check` tras cada
+  warm): los seeds del indexer no miden si ESTE engine sirve el swarm — caso
+  real: 186 seeds reportados, engine a 38KB/s. Dos muestras a +20s/+40s de
+  stats.json: ALIVE si conns>2 o speed≥200KB/s; DEAD si intentó (tries≥10) y
+  movió <4MB/20s, o anunció y ningún tracker devolvió peers (sordo). tries<10,
+  found>0 sin dial, o stats nulo = inconcluso. DEAD → `_viable_stream` False
+  → tier 2 (abajo, no filtrado). TTL 30min (swarms reviven); solo en memoria
+  (reboot de conflux = slate limpio).
 
 ## Decisiones vigentes
 
