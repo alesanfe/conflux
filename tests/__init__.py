@@ -31,6 +31,13 @@ os.environ.setdefault('CONFLUX_LOG',
 # (Los tests que verifican log_ev lo mockean — no leen los handlers.)
 os.environ['CONFLUX_LOG_LEVEL'] = 'CRITICAL'
 
+# env CONFLUX_* del host alteran comportamiento real (bind/public_base/state
+# dir/authkey): heredadas contaminan los tests igual que config.json vivo —
+# solo se conservan LOG/LOG_LEVEL que la suite fija ella misma arriba.
+for _e in ('CONFLUX_BASE', 'CONFLUX_BIND', 'CONFLUX_STATE',
+           'CONFLUX_STREMIO_AUTHKEY', 'CONFLUX_STREMIO_SCRAPE'):
+    os.environ.pop(_e, None)
+
 import proxy as px
 
 # _public_url hace DNS real (getaddrinfo): en tests lo stubamos con una versión
@@ -81,6 +88,20 @@ _th._scrape_submit = lambda items: None
 import conflux.infra.net as _net
 _net._RETRY_SLEEP = 0
 
+# config.json del despliegue contamina todo test que asuma defaults
+# (stream_sort/sources_disabled/stream_format/engine_transcode del usuario
+# real — config.json está gitignored y CI corre sin él: el baseline canónico
+# de la suite ES defaults). Apuntar _CFG_FILE a un defaults scratch + reload
+# da el estado hermético completo (CFG + derivados: _DISABLED, RE_ES, RE_EX,
+# SOURCES) — y de propina un _save_cfg en tests ya no escribe el config real.
+import conflux.core.cfg as _cfgmod
+_cfg_blank = os.path.join(__import__('tempfile').gettempdir(),
+                          '.test-cfg-defaults.json')
+with open(_cfg_blank, 'w', encoding='utf-8') as _f:
+    _f.write('{}')
+_cfgmod._CFG_FILE = _cfg_blank
+_cfgmod.load_config()
+
 # epg_kick dispara _reload en _POOL_BG cuando days está vacío/viejo -> _build
 # descarga el XMLTV real (~40MB gz) por urllib fuera de fetch/_session: en
 # background, silencioso, y sin límite durante toda la suite. Opener vacío:
@@ -93,6 +114,48 @@ class _NoOpen:
                 return b''
         return _R()
 _epg._OPENER = _NoOpen()
+
+# ── Estado persistido: aislamiento total ──
+# .seed-cache ya se aísla arriba; el resto de ficheros de estado del
+# despliegue/de un run previo se cargan al import (url-health, iptv, posters,
+# ewma _SERVED, histórico, manifests, epg) y los saves de los tests caen al
+# repo -> baseline ajeno + repo sucio entre corridas. Repath de cada
+# constante a tmp + stores en memoria a cero (el import ya los hidrató).
+# OJO: 'from state import _MF_CACHE' bindea el string por módulo — hay que
+# repuntear cada binding (state+sources+doctor+server), no solo state.
+_td = __import__('tempfile').mkdtemp(prefix='conflux-test-state-')
+# mkdtemp: dir único por proceso — los runs paralelos (--jobs) no comparten
+# ficheros de estado scratch ni se pisan entre sí.
+import conflux.app.stream as _smod
+_smod._URL_BAD.clear()
+_smod._URL_OK.clear()
+_smod._URLH_PATH = os.path.join(_td, '.test-url-health.json')
+import conflux.core.state as _st
+_st._SERVED.clear()
+_st._SERVED_FILE = os.path.join(_td, '.test-served-cache.json')
+import conflux.domain.lists as _lists
+_lists._IPTV_BAD.clear()
+_lists._IPTV_OK.clear()
+_lists._IPTVH_PATH = os.path.join(_td, '.test-iptv-health.json')
+import conflux.domain.metafix as _metafix
+_metafix._POSTER_BAD.clear()
+_metafix._POSTER_OK.clear()
+_metafix._POSTERH_PATH = os.path.join(_td, '.test-poster-health.json')
+import conflux.app.obs as _obs
+_obs._HIST.clear()
+_obs._PREV.clear()
+_obs._HIST_PATH = os.path.join(_td, '.test-metrics-history.json')
+_mf_tmp = os.path.join(_td, '.test-manifests-cache.json')
+_st._MF_CACHE = _mf_tmp
+import conflux.domain.sources as _srcmod
+_srcmod._MF_CACHE = _mf_tmp
+import conflux.app.doctor as _doctor
+_doctor._MF_CACHE = _mf_tmp
+import conflux.web.server as _srv
+_srv._MF_CACHE = _mf_tmp
+_epg._EPG_FILE = os.path.join(_td, '.test-epg-cache.json')
+import conflux.infra.updater as _upd
+_upd._UPD_JSON = os.path.join(_td, '.test-conflux-update.json')
 
 
 def fixture(name):

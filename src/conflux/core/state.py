@@ -3,6 +3,7 @@
 # broad-exception: resiliencia del agregador; line-too-long: regex/URLs/HTML embebido
 import contextvars
 import json
+from contextlib import suppress
 import logging
 import logging.handlers
 import os
@@ -386,11 +387,16 @@ def _atomic_json(path, obj):
     filesystem + flush+fsync + os.replace + fsync del directorio. Un corte en
     cualquier punto deja el fichero anterior intacto en disco."""
     tmp = f'{path}.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(obj, fh)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(obj, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        with suppress(OSError):
+            os.remove(tmp)                  # destino no escribible (mount :ro)
+        raise
     try:                                   # dirsync: el rename también sobrevive
         dfd = os.open(os.path.dirname(path) or '.', os.O_RDONLY)
         try:
