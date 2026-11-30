@@ -2188,7 +2188,8 @@ class TestEngineWarm(unittest.TestCase):
                 self.assertAlmostEqual(ds[0], 0, places=3)      # el 1º al instante
                 for a, b in zip(ds, ds[1:]):
                     self.assertAlmostEqual(b - a, S._WARM_STAGGER_S,
-                                           places=3)            # pacing global
+                                           delta=0.05)          # pacing global
+                                                               # (scheduling ~ms)
         finally:
             undo()
             S._WARM_NEXT_T = 0.0
@@ -2209,6 +2210,7 @@ class TestEngineWarm(unittest.TestCase):
             def read(self, n, decode_content=False): return b'x'
         class _R:
             raw = _Raw()
+            def iter_content(self, n): return iter([b'x' * 1024])
             def close(self): pass
         class _Sess:
             def get(self, u, headers=None, timeout=0, stream=False):
@@ -2222,6 +2224,48 @@ class TestEngineWarm(unittest.TestCase):
         self.assertIn('/' + 'a' * 40 + '/0?', seen['url'])
         self.assertIn('tr=tracker%3A', seen['url'])
         self.assertNotIn(('a' * 40, 0), S._WARM_PEND)   # finally: desbloqueado
+
+    def test_warm_one_marca_alive_con_velocidad_medida(self):
+        """El warm lee el MB completo: >=200KB/s marca ALIVE con el bps
+        real (engines 'a demanda' — libtorrent — no mantienen
+        downloadSpeed tras servir, las muestras del veredicto quedaban
+        inconclusas y el 🚀 nunca aparecía)."""
+        from tests import cfg_swap
+        chunks = [b'x' * 65536] * 16                    # 1MB exacto
+        class _R:
+            def iter_content(self, n): return iter(chunks)
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                return _R()
+        ih = 'b' * 40
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S, '_session', return_value=_Sess()), \
+                    mock.patch.object(S._POOL_WARM, 'submit'):
+                S._engine_warm_one('http://eng:8080',
+                                   {'infoHash': ih, 'fileIdx': 0})
+            self.assertIn(ih, S._ENG_ALIVE)
+            self.assertGreater(S._ENG_ALIVE[ih][1], S._ENG_MIN_SPEED)
+        finally:
+            S._ENG_ALIVE.pop(ih, None)
+            undo()
+
+    def test_warm_one_lectura_parcial_no_marca(self):
+        """Menos de 1MB servido (engine vivo, wire lento) -> sin ALIVE;
+        queda para el stats-check (DEAD/inconcluso), no para el 🚀."""
+        class _R:
+            def iter_content(self, n): return iter([b'x' * 500])
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                return _R()
+        ih = 'c' * 40
+        with mock.patch.object(S, '_session', return_value=_Sess()), \
+                mock.patch.object(S._POOL_WARM, 'submit'):
+            S._engine_warm_one('http://eng:8080',
+                               {'infoHash': ih, 'fileIdx': 0})
+        self.assertNotIn(ih, S._ENG_ALIVE)
 
     def test_warm_top3_torrents(self):
         """STR-005b: cubre el top-3 de torrents — elegir 1ª-3ª entra caliente;

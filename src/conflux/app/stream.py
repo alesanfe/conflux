@@ -990,9 +990,14 @@ def _engine_media_url(engine, s):
 
 
 def _engine_warm_one(engine, s, delay=0):
-    """GET Range ~1MB al engine: precalienta announce+conexiones+metadata,
-    la cabecera del contenedor (moov) y las primeras piezas — al dar play
-    el TTFB es ~1-2s en vez de 5-15s. Coste: ~1MB de bajada por warm.
+    """GET Range ~1MB al engine leyéndolo entero: precalienta announce+
+    conexiones+metadata, la cabecera del contenedor (moov) y las primeras
+    piezas — al dar play el TTFB es ~1-2s en vez de 5-15s — Y mide el
+    throughput real del wire (bytes/tiempo): >=200KB/s marca ALIVE con la
+    velocidad medida (el 🚀 sale al instante y con el número real, no una
+    proxy). Coste: ~1MB de bajada por warm — necesario en engines que
+    solo bajan lo pedido (libtorrent): los 64B de antes dejaban
+    downloadSpeed~0 en las muestras del veredicto -> inconcluso sin badge.
     `delay` escalona el arranque (ver _warm_stagger): los announces se
     reparten en el tiempo en vez de salir en ráfaga."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
@@ -1000,14 +1005,22 @@ def _engine_warm_one(engine, s, delay=0):
         if delay > 0:
             threading.Event().wait(delay)
         u = _engine_media_url(engine, s)
+        t0 = _st.CLOCK.time()
         r = _session(urllib.parse.urlsplit(u).netloc).get(
             u, headers={'Range': 'bytes=0-1048575'},
             timeout=_WARM_TIMEOUT, stream=True)         # sesión por host: keep-alive entre warms
         try:
-            r.raw.read(64, decode_content=True)         # fuerza metadata+pieza 0
+            got = 0
+            for chunk in r.iter_content(65536):
+                got += len(chunk)
+                if _st.CLOCK.time() - t0 > _WARM_TIMEOUT:
+                    break                               # engine vivo pero wire lento
         finally:
             r.close()
         log_ev('engine_warm_ok', ih=ih[:12])
+        bps = got / max(_st.CLOCK.time() - t0, 0.01)
+        if got >= 1024 * 1024 and bps >= _ENG_MIN_SPEED:
+            _eng_mark_alive(ih, int(bps))
     except Exception as e:                            # noqa: BLE001 — best-effort
         log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])
     finally:
