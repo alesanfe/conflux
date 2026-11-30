@@ -989,12 +989,16 @@ def _engine_media_url(engine, s):
     return f"{engine}/{ih}/{fi}?tr=dht%3A{ih}" + (f"&{trs}" if trs else '')
 
 
-def _engine_warm_one(engine, s):
+def _engine_warm_one(engine, s, delay=0):
     """GET Range ~1MB al engine: precalienta announce+conexiones+metadata,
     la cabecera del contenedor (moov) y las primeras piezas — al dar play
-    el TTFB es ~1-2s en vez de 5-15s. Coste: ~1MB de bajada por warm."""
+    el TTFB es ~1-2s en vez de 5-15s. Coste: ~1MB de bajada por warm.
+    `delay` escalona el arranque (ver _warm_stagger): los announces se
+    reparten en el tiempo en vez de salir en ráfaga."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
     try:
+        if delay > 0:
+            threading.Event().wait(delay)
         u = _engine_media_url(engine, s)
         r = _session(urllib.parse.urlsplit(u).netloc).get(
             u, headers={'Range': 'bytes=0-1048575'},
@@ -1052,6 +1056,21 @@ _WARM_PEND_CAP = 6          # engines en vuelo -> saltan las sondas familiares
                             # (la presión de announces reincide la sordera del
                             # engine ~cada 15-20min; el top-warm se mantiene
                             # siempre — es el que calienta el play real)
+_WARM_STAGGER_S = 6         # pacing global entre arranques de warm: ~15
+_WARM_NEXT_T = 0.0          #   engines en <1min reincidieron la sordera a
+                            #   los ~3min del burst (observado 2026-11-30:
+                            #   6.7h limpio de noche, primera ráfaga de la
+                            #   mañana -> sordo). Los announces se reparten.
+
+
+def _warm_stagger():
+    """Segundos a esperar antes de este warm — rate-limit GLOBAL de
+    arranques de engines (todos los call sites: top, sondas, maratón).
+    El primero de cada ráfaga entra al instante; el resto se reparte."""
+    global _WARM_NEXT_T
+    t = max(_st.CLOCK.time(), _WARM_NEXT_T)
+    _WARM_NEXT_T = t + _WARM_STAGGER_S
+    return max(0.0, t - _st.CLOCK.time())
 
 
 def _engine_warm(streams, fam=True):
@@ -1082,7 +1101,8 @@ def _engine_warm(streams, fam=True):
             continue                                  # ya caliente/en vuelo
         _WARM_C[k] = now
         _WARM_PEND.add(k)
-        _POOL_WARM.submit(_engine_warm_one, engine, s)   # pool propio: timeouts 25s no ahogan el BG
+        _POOL_WARM.submit(_engine_warm_one, engine, s,
+                          _warm_stagger())  # pool propio: no ahoga el BG
         log_ev('engine_warm', ih=ih[:12])
         done += 1
     if not fam or len(_WARM_PEND) >= _WARM_PEND_CAP:
@@ -1115,7 +1135,7 @@ def _engine_warm(streams, fam=True):
         _FAM_PEND[idx] = now
         _WARM_C[k] = now
         _WARM_PEND.add(k)
-        _POOL_WARM.submit(_engine_warm_one, engine, s)
+        _POOL_WARM.submit(_engine_warm_one, engine, s, _warm_stagger())
         log_ev('engine_warm_fam', ih=ih[:12], idx=idx)
         fam_done += 1
 

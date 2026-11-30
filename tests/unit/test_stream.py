@@ -2172,6 +2172,36 @@ class TestEngineWarm(unittest.TestCase):
         finally:
             undo()
 
+    def test_warm_stagger_escalona_arranques(self):
+        """Cada warm recibe un delay creciente (rate-limit global de
+        arranques de engine): el primero entra al instante, el resto se
+        reparte a _WARM_STAGGER_S — una ráfaga de ~15 engines en <1min
+        reincidió la sordera ~3min después (caso real 2026-11-30)."""
+        from tests import cfg_swap
+        S._WARM_NEXT_T = 0.0
+        _, undo = cfg_swap(engine_url='http://eng:8080')
+        try:
+            with mock.patch.object(S._POOL_WARM, 'submit') as m:
+                S._engine_warm([self._tor('a' * 40), self._tor('b' * 40),
+                                self._tor('c' * 40), self._tor('d' * 40)])
+                ds = [c.args[3] for c in m.call_args_list]
+                self.assertAlmostEqual(ds[0], 0, places=3)      # el 1º al instante
+                for a, b in zip(ds, ds[1:]):
+                    self.assertAlmostEqual(b - a, S._WARM_STAGGER_S,
+                                           places=3)            # pacing global
+        finally:
+            undo()
+            S._WARM_NEXT_T = 0.0
+
+    def test_warm_one_respeta_delay(self):
+        """El delay calculado por _warm_stagger se honra antes del GET."""
+        ev = mock.Mock()
+        with mock.patch.object(S.threading, 'Event',
+                               return_value=type('E', (), {'wait': ev})), \
+                mock.patch.object(S._POOL_WARM, 'submit'):
+            S._engine_warm_one('http://eng:8080', self._tor(), delay=5)
+            ev.assert_called_once_with(5)
+
     def test_warm_one_pide_range_y_trackers(self):
         """GET al engine lleva Range ~1MB + tr= de los trackers del stream."""
         seen = {}
