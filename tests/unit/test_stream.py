@@ -2434,7 +2434,7 @@ class TestEngineVerdict(unittest.TestCase):
         self.assertNotIn(self.IH, S._ENG_ALIVE)
 
     def test_check_vivo_primera_muestra(self):
-        """conns>2 o speed>=200K en cualquier muestra -> ALIVE y limpia DEAD."""
+        """speed>=200K en cualquier muestra -> ALIVE y limpia DEAD."""
         S._ENG_DEAD[self.IH] = time.time()
         with mock.patch.object(S, '_timer',
                                side_effect=lambda d, f, *a: f(*a)), \
@@ -2445,6 +2445,15 @@ class TestEngineVerdict(unittest.TestCase):
         m.assert_called_once()                               # no hace falta 2ª
         self.assertIn(self.IH, S._ENG_ALIVE)
         self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_check_conns_sin_speed_muere(self):
+        """conns>2 pero velocidad <200KB/s sostenida -> ya no es ALIVE: un
+        swarm 'conectado' que no baja (caso real — coronó con 🚀 0.0 MB/s)
+        es funcionalmente muerto; con tries>=10 y delta<4MB/20s -> DEAD."""
+        self._check((5, 20, 50_000, 1_000_000, 4, 30),       # 5 conns, 50KB/s
+                    (5, 25, 60_000, 1_500_000, 5, 30))       # sigue sin bajar
+        self.assertIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
 
     def test_check_vivo_segunda_muestra(self):
         self._check((0, 5, 0, 0, 1, 0),                      # arrancando

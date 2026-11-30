@@ -778,7 +778,8 @@ def _eng_alive_speed(ih):
     if not e:
         return 0
     ts, sp = e if isinstance(e, tuple) else (e, 0)
-    return sp if _st.CLOCK.time() - ts < _ENG_DEAD_TTL else 0
+    ok = _st.CLOCK.time() - ts < _ENG_DEAD_TTL and sp >= _ENG_MIN_SPEED
+    return sp if ok else 0
 
 
 # ---- familia medida: veredictos agregados por indexer ----------------------
@@ -843,8 +844,11 @@ def _eng_stats(engine, ih, fi):
 
 
 def _eng_alive(s):
-    """Muestra inequívocamente viva: >2 conexiones o bajando a >=200KB/s."""
-    return s is not None and (s[0] > 2 or s[2] >= _ENG_MIN_SPEED)
+    """Muestra inequívocamente viva: bajando a >=200KB/s reales. Ya no
+    basta conns>2 — un swarm con 3 conns y ~0 B/s (caso real: el ih
+    coronó con 🚀 0.0 MB/s) no reproduce nada; sin velocidad cae al
+    eval DEAD por delta y sale de la lista."""
+    return s is not None and s[2] >= _ENG_MIN_SPEED
 
 
 def _eng_prune():
@@ -879,8 +883,11 @@ def _eng_control_alive(engine):
 
 
 def _eng_stats_check(engine, ih, fi):
-    """Veredicto por dos muestras de stats.json a +20s/+40s: ALIVE si alguna
-    muestra conexiones o velocidad real; DEAD si el engine hizo su parte y
+    """Veredicto por dos muestras de stats.json a +20s/+40s: ALIVE solo con
+    velocidad real >=200KB/s (conns>2 ya no basta — un ih con 3 conns y
+    0 B/s coronó con '🚀 0.0 MB/s'; sin speed cae al eval DEAD: tries>=10
+    moviendo <4MB/20s = muerto funcional aunque esté 'conectado');
+    DEAD si el engine hizo su parte y
     el stream no es reproducible — tries>=10 moviendo <4MB/20s (=<200KB/s
     sostenido; para 1080p hace falta ~250KB/s+, un swarm a 59KB/s nunca
     reproduce aunque baje), o anunció a sus trackers y NINGUNO devolvió
