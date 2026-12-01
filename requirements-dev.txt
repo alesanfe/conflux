@@ -1,7 +1,7 @@
 # Deps de runtime: requirements.txt (lock con hashes) — instalar ANTES en un
 # pip install aparte: su --require-hashes se globalizaria a esta lista sin hashes.
 pylint==4.1.3
-ruff==0.17.3
+ruff==0.17.6
 radon==6.0.1
 xenon==0.9.3
 bandit==1.9.4

@@ -18,7 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pylint>=4",
-    "ruff>=0.14",
+    "ruff>=0.17.6",
     "radon>=6",
     "xenon>=0.9",
     "bandit>=1.9",
