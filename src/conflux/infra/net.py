@@ -7,6 +7,7 @@ import socket
 import time
 import urllib.parse
 
+import orjson
 import requests
 
 from conflux.core.state import CLOCK, _SESS, HOST_CD, HOST_OPEN, UA, _fails, _sess_lock
@@ -129,7 +130,10 @@ def fetch(url, timeout=7):
                 if len(body) > 6_000_000:
                     return None           # respuesta gigante: descartar
                 _fails.pop(host, None)                           # éxito: strikes a cero
-                d = json.loads(body)
+                try:
+                    d = orjson.loads(body)      # ~4x json.loads en payloads grandes
+                except orjson.JSONDecodeError:
+                    d = json.loads(body)        # utf-16/32 o rarezas: stdlib detecta
                 return d if isinstance(d, (dict, list)) else None  # contrato: doc/compuesto
             finally:
                 r.close()

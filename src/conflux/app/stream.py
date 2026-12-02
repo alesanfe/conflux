@@ -1129,6 +1129,12 @@ def _engine_warm(streams, fam=True):
     if not engine or not cfg._cfgget('engine_warm', True):
         return
     now = _st.CLOCK.time()
+    if len(_WARM_C) > 4000:                           # cota: entradas >TTL son
+        for k in sorted(_WARM_C, key=_WARM_C.get)[:2000]:   # peso muerto — la
+            _WARM_C.pop(k, None)                      # mitad más vieja fuera
+    if len(_NEXT_C) > 1000:
+        for k in sorted(_NEXT_C, key=_NEXT_C.get)[:500]:
+            _NEXT_C.pop(k, None)
     done = 0
     for s in streams[:_WARM_TOP * 4]:             # el top intercala http/usenet
         if done >= _WARM_TOP:
