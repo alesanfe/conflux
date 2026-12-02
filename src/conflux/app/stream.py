@@ -403,15 +403,21 @@ def _user_filters(streams):
         return streams                                   # sin filtros activos: 0 regex, 0 joins
     out = []
     for s in streams:
-        t = _rex_text(s)
-        if (ex_on and ex.search(t)) or (ad is not None and ad.search(t)) \
-                or any(p.search(t) for p in rex_ex):
-            continue                                     # excluded: término, adulto o regex
-        if (req is not None and not req.search(t)) \
-                or (rex_req and not any(p.search(t) for p in rex_req)):
-            continue                                     # required: no matchea -> fuera
-        out.append(s)
+        if not _user_drop(s, ex_on, ex, ad, rex_ex, rex_req, req):
+            out.append(s)
     return out
+
+
+def _user_drop(s, ex_on, ex, ad, rex_ex, rex_req, req):
+    """True si el stream cae en algún filtro de usuario. El texto
+    name+title+description se construye UNA vez por stream."""
+    t = _rex_text(s)
+    if (ex_on and ex.search(t)) or (ad is not None and ad.search(t)) \
+            or any(p.search(t) for p in rex_ex):
+        return True                                     # excluded: término, adulto o regex
+    if req is not None and not req.search(t):
+        return True                                     # required: no matchea -> fuera
+    return bool(rex_req) and not any(p.search(t) for p in rex_req)
 
 
 def _pref_pat():
@@ -863,7 +869,7 @@ def _eng_prune():
     """Cota de los veredictos (dicts globales acotados, misma regla que
     _url_prune): purga la mitad más vieja de cada dict."""
     for d in (_ENG_DEAD, _ENG_ALIVE):
-        for k in sorted(d, key=d.get)[:len(d) // 2]:
+        for k in sorted(d, key=lambda k: d[k])[:len(d) // 2]:
             d.pop(k, None)
 
 
@@ -953,11 +959,16 @@ def _eng_check_s2(engine, ih, fi, s1):
         return                          # sordera probablemente global: inconcluso
     if (tried or deaf) and delta is not None \
             and 0 <= delta < _ENG_MIN_DELTA:
-        _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
-        _ENG_ALIVE.pop(ih.lower(), None)
-        _idx_verdict(ih, False)
-        log_ev('engine_dead', ih=ih[:12], delta=delta,
-               tries=max(s1[1] if s1 else 0, s2[1] if s2 else 0))
+        _eng_mark_dead(ih, s1, s2, delta)
+
+
+def _eng_mark_dead(ih, s1, s2, delta):
+    """Veredicto DEAD: 30min fuera + penaliza a la familia indexer."""
+    _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
+    _ENG_ALIVE.pop(ih.lower(), None)
+    _idx_verdict(ih, False)
+    log_ev('engine_dead', ih=ih[:12], delta=delta,
+           tries=max(s1[1] if s1 else 0, s2[1] if s2 else 0))
 
 
 def _engine_url():
@@ -1135,11 +1146,12 @@ def _engine_warm(streams, fam=True):
     if not engine or not cfg._cfgget('engine_warm', True):
         return
     now = _st.CLOCK.time()
-    if len(_WARM_C) > 4000:                           # cota: entradas >TTL son
-        for k in sorted(_WARM_C, key=_WARM_C.get)[:2000]:   # peso muerto — la
-            _WARM_C.pop(k, None)                      # mitad más vieja fuera
+    # cotas: entradas >TTL son peso muerto — purga la mitad más vieja
+    if len(_WARM_C) > 4000:
+        for k in sorted(_WARM_C, key=lambda k: _WARM_C[k])[:2000]:
+            _WARM_C.pop(k, None)
     if len(_NEXT_C) > 1000:
-        for k in sorted(_NEXT_C, key=_NEXT_C.get)[:500]:
+        for k in sorted(_NEXT_C, key=lambda k: _NEXT_C[k])[:500]:
             _NEXT_C.pop(k, None)
     done = 0
     for s in streams[:_WARM_TOP * 4]:             # el top intercala http/usenet
@@ -1161,9 +1173,16 @@ def _engine_warm(streams, fam=True):
         done += 1
     if not fam or len(_WARM_PEND) >= _WARM_PEND_CAP:
         return                                     # presión acotada: solo top-warm
-    fam_done = 0                                   # sonda por familia: medir
-    fam_seen = set()                               # TODOS los indexers, no solo
-    for s in streams:                              # los que toca el top-N
+    _engine_warm_fam(engine, streams, now)
+
+
+def _engine_warm_fam(engine, streams, now):
+    """Sonda un representante por familia indexer sin medir (_IDX_V): su
+    veredicto re-puntúa TODA la familia. fam_seen cubre TODOS los indexers,
+    no solo los que toca el top-N."""
+    fam_done = 0
+    fam_seen = set()
+    for s in streams:
         if fam_done >= _WARM_FAM:
             break
         ih = s.get('infoHash')

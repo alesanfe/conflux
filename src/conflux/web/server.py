@@ -293,43 +293,11 @@ class H(BaseHTTPRequestHandler):
             fi = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get('fi', ['0'])[0]
             return self._db_proxy(pvd, h, fi)
         if p.startswith('/nzb/'):                                      # usenet (newznab -> torbox)
-            b = p[5:]
-            try:
-                link = base64.urlsafe_b64decode(b + '=' * (-len(b) % 4)).decode()
-            except (ValueError, UnicodeDecodeError, binascii.Error):
-                link = ''
-            return self._redir(_db_usenet(link)
-                               if link.startswith('http') else None)
+            return self._route_b64(p, 5, _db_usenet)
         if p.startswith('/sab/'):                                      # SABnzbd addurl -> UI del downloader
-            b = p[5:]
-            try:
-                link = base64.urlsafe_b64decode(b + '=' * (-len(b) % 4)).decode()
-            except (ValueError, UnicodeDecodeError, binascii.Error):
-                link = ''
-            return self._redir(_sab_add(link) if link.startswith('http') else None)
+            return self._route_b64(p, 5, _sab_add)
         if p.startswith('/en/'):                                       # easynews: creds sólo en el redirect
-            b = p[4:]
-            try:
-                link = base64.urlsafe_b64decode(b + '=' * (-len(b) % 4)).decode()
-            except (ValueError, UnicodeDecodeError, binascii.Error):
-                link = ''
-            u, pw = ('', '') if _shared_profile() else (
-                CFG.get('easynews_user', ''), CFG.get('easynews_pass', ''))
-            # ^ link compartido: las creds easynews del admin no viajan en el
-            # Location de terceros (easynews_* no es clave de link)
-            try:
-                sp = urllib.parse.urlsplit(link)
-            except ValueError:                     # b64 arbitrario -> url rota
-                sp = None
-            if link and u and pw and link.startswith('http') and sp and \
-                    sp.hostname and (sp.hostname == 'easynews.com'
-                                     or sp.hostname.endswith('.easynews.com')):
-                cred = f'{urllib.parse.quote(u, safe="")}:{urllib.parse.quote(pw, safe="")}@'
-                link = f'{sp.scheme}://{cred}{sp.netloc}{sp.path}'
-            else:
-                link = ''               # sin creds u host ajeno: las credenciales
-                                        # easynews NUNCA viajan a un host arbitrario
-            return self._redir(link if link.startswith('http') else None)
+            return self._route_en(p)
         if p.startswith('/s/'):                                        # subtitle redirect
             return self._redir(_sub_download(p.rsplit('/', 1)[-1]))
         if p in ('/torznab/api', '/newznab/api'):                      # indexer *arr (Torznab/Newznab)
@@ -339,6 +307,40 @@ class H(BaseHTTPRequestHandler):
         if p == '/metrics':                                            # Prometheus scrape
             return self._text(_metrics_text())
         return self._timed_route(p)
+
+    def _route_b64(self, p, n, fn):
+        """GET /<pfx>/<b64url>: decodifica el link y redirige vía fn(link)."""
+        b = p[n:]
+        try:
+            link = base64.urlsafe_b64decode(b + '=' * (-len(b) % 4)).decode()
+        except (ValueError, UnicodeDecodeError, binascii.Error):
+            link = ''
+        return self._redir(fn(link) if link.startswith('http') else None)
+
+    def _route_en(self, p):
+        """easynews: las creds viajan en el userinfo del Location — NUNCA a
+        un host ajeno (easynews_* no es clave de link compartido)."""
+        b = p[4:]
+        try:
+            link = base64.urlsafe_b64decode(b + '=' * (-len(b) % 4)).decode()
+        except (ValueError, UnicodeDecodeError, binascii.Error):
+            link = ''
+        u, pw = ('', '') if _shared_profile() else (
+            CFG.get('easynews_user', ''), CFG.get('easynews_pass', ''))
+        try:
+            sp = urllib.parse.urlsplit(link)
+        except ValueError:                     # b64 arbitrario -> url rota
+            sp = None
+        if link and u and pw and link.startswith('http') and sp and \
+                sp.hostname and (sp.hostname == 'easynews.com'
+                                 or sp.hostname.endswith('.easynews.com')):
+            cred = f'{urllib.parse.quote(u, safe="")}:{urllib.parse.quote(pw, safe="")}@'
+            link = f'{sp.scheme}://{cred}{sp.netloc}{sp.path}'
+        else:
+            link = ''               # sin creds u host ajeno: las credenciales
+                                    # easynews NUNCA viajan a un host arbitrario
+        return self._redir(link if link.startswith('http') else None)
+
     def _db_proxy(self, pvd, h, fi):
         """Túnel de salida debrid (config.debrid_proxy): el player recibe los
         bytes desde nuestro socket — la IP que ve el debrid es la del servidor.
