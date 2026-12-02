@@ -2604,6 +2604,27 @@ class TestEngineVerdict(unittest.TestCase):
         self.assertNotIn(self.IH, S._ENG_DEAD)
         self.assertNotIn(self.IH, S._ENG_ALIVE)
 
+    def test_check_primera_muestra_ausente_inconcluso(self):
+        """s1 ausente (stats caídas a +20s) + s2 con tries>=10 o firma sorda:
+        sin baseline no hay delta medido — stats ausente = inconcluso. Antes
+        delta=0 condenaba sin medir un byte (falso positivo real: el engine
+        reinicia o evicta el torrent entre las dos muestras y el ih sano
+        quedaba 30min fuera + penalizaba a su familia indexer)."""
+        self._check(None, (1, 15, 0, 0, 5, 300))             # s2: tries>=10
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
+        self._check(None, (0, 0, 0, 0, 5, 0))                # s2: sordo puro
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_check_delta_negativo_inconcluso(self):
+        """downloaded decrece entre muestras = el engine recreó el torrent
+        (contadores a cero): la ventana no es medible -> inconcluso, no DEAD
+        aunque tries>=10 y el delta sea <4MB."""
+        self._check((1, 15, 0, 5_000_000, 4, 30),            # 5MB bajados
+                    (1, 16, 0, 1_000, 5, 30))                # reset -> 1KB
+        self.assertNotIn(self.IH, S._ENG_DEAD)
+        self.assertNotIn(self.IH, S._ENG_ALIVE)
+
     def test_check_delta_vivo_no_muere(self):
         """conns<=2 pero moviendo >=4MB/20s -> inconcluso, nunca DEAD."""
         self._check((2, 20, 150_000, 1_000_000, 4, 30),

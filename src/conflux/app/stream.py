@@ -943,10 +943,16 @@ def _eng_check_s2(engine, ih, fi, s1):
     tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
     deaf = s2 is not None and s2[4] > 0 and s2[5] == 0   # anunció: 0 peers
-    delta = s2[3] - s1[3] if s1 is not None and s2 is not None else 0
+    # delta solo existe con AMBAS muestras: con s1 ausente no hay baseline —
+    # stats ausente = inconcluso, no delta=0 (antes un s1 perdido + s2 con
+    # tries>=10 condenaba sin medir un solo byte: falso positivo real si el
+    # engine reinicia o evicta el torrent entre muestras). Negativo = contadores
+    # reiniciados (engine recreó el torrent): la ventana no es medible.
+    delta = (s2[3] - s1[3]) if s1 is not None and s2 is not None else None
     if deaf and not tried and not _eng_control_alive(engine):
         return                          # sordera probablemente global: inconcluso
-    if (tried or deaf) and delta < _ENG_MIN_DELTA:
+    if (tried or deaf) and delta is not None \
+            and 0 <= delta < _ENG_MIN_DELTA:
         _ENG_DEAD[ih.lower()] = _st.CLOCK.time()
         _ENG_ALIVE.pop(ih.lower(), None)
         _idx_verdict(ih, False)
