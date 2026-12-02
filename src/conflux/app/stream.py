@@ -744,6 +744,8 @@ _ENG_CHECK_S = 20             # espera post-warm antes de leer stats.json
 _ENG_MIN_TRIES = 10           # tries por debajo = engine aún arrancando: inconcluso
 _ENG_MIN_SPEED = 200_000      # B/s — 1080p necesita ~250KB/s+; una sola muestra
 _ENG_MIN_DELTA = 4_000_000    # B en 20s — ~<200KB/s sostenido = no reproduce
+_ENG_FULL_FILE = 0.95         # file >=95% descargado: reproduce desde disco
+                              #   aunque el swarm ya no entregue nada
 
 
 def _eng_dead(ih):
@@ -822,23 +824,29 @@ def _idx_factor(idx):
 
 
 def _eng_stats(engine, ih, fi):
-    """stats.json del engine -> (conns, tries, speed, down, reqs, found) o
-    None (evictado / error / payload no-dict). reqs/found = total de
-    numRequests/numFound de sus trackers — found==0 tras anunciar es la
-    firma de engine-sordo (o swarm realmente vacío: mismo veredicto)."""
+    """stats.json del engine -> (conns, tries, speed, down, reqs, found,
+    file_down, file_len) o None (evictado / error / payload no-dict).
+    reqs/found = total de numRequests/numFound de sus trackers — found==0
+    tras anunciar es la firma de engine-sordo (o swarm realmente vacío:
+    mismo veredicto). file_down/file_len = progreso del file pedido (0 si
+    el engine no lo reporta — los callers lo tratan como 'sin info')."""
     try:
         u = f"{engine}/{ih}/{fi}/stats.json"
         d = _session(urllib.parse.urlsplit(u).netloc).get(u, timeout=6).json()
         if not isinstance(d, dict):
             return None                                     # 'null': evictado
         srcs = [x for x in (d.get('sources') or []) if isinstance(x, dict)]
+        files = d.get('files') or []
+        fent = files[fi] if isinstance(fi, int) and 0 <= fi < len(files) else {}
         return (d.get('swarmConnections') or 0,
                 d.get('connectionTries') or 0,
                 d.get('downloadSpeed') or 0,
                 d.get('downloaded') or 0,
                 sum(x.get('numRequests') or 0 for x in srcs),
                 sum(x.get('numFoundUniq') or x.get('numFound') or 0
-                    for x in srcs))
+                    for x in srcs),
+                fent.get('downloaded') or 0,
+                fent.get('length') or 0)
     except Exception:                                # noqa: BLE001 — best-effort
         return None
 
@@ -928,6 +936,10 @@ def _eng_check_s2(engine, ih, fi, s1):
     if _eng_alive(s2):
         _eng_mark_alive(ih, s2[2])
         return
+    if s2 is not None and len(s2) > 7 and s2[7] \
+            and s2[6] >= s2[7] * _ENG_FULL_FILE:
+        _eng_mark_alive(ih, s2[2])          # file ~completo: se sirve de disco
+        return                              #   aunque el swarm esté muerto
     tried = (s1 is not None and s1[1] >= _ENG_MIN_TRIES) \
         or (s2 is not None and s2[1] >= _ENG_MIN_TRIES)
     deaf = s2 is not None and s2[4] > 0 and s2[5] == 0   # anunció: 0 peers
@@ -998,6 +1010,11 @@ def _engine_warm_one(engine, s, delay=0):
     proxy). Coste: ~1MB de bajada por warm — necesario en engines que
     solo bajan lo pedido (libtorrent): los 64B de antes dejaban
     downloadSpeed~0 en las muestras del veredicto -> inconcluso sin badge.
+    La medida solo es honesta si las piezas venían DEL WIRE: compara
+    files[fi].downloaded pre/post — un ih re-visitado con cabecera ya en
+    disco 'mide' ~100MB/s de lectura local aunque su swarm esté muerto
+    (caso real: 🚀 82.1 MB/s -> play estrellado). File ~completo sí vale:
+    ahí el disco ES la reproducción.
     `delay` escalona el arranque (ver _warm_stagger): los announces se
     reparten en el tiempo en vez de salir en ráfaga."""
     ih, fi = s['infoHash'], s.get('fileIdx', 0)
@@ -1005,8 +1022,9 @@ def _engine_warm_one(engine, s, delay=0):
         if delay > 0:
             threading.Event().wait(delay)
         u = _engine_media_url(engine, s)
-        t0 = _st.CLOCK.time()
-        r = _session(urllib.parse.urlsplit(u).netloc).get(
+        pre = _eng_stats(engine, ih, fi)   # files[fi].downloaded pre-fetch:
+        t0 = _st.CLOCK.time()              # detecta si el MB medido venía del
+        r = _session(urllib.parse.urlsplit(u).netloc).get(  # wire o del disco
             u, headers={'Range': 'bytes=0-1048575'},
             timeout=_WARM_TIMEOUT, stream=True)         # sesión por host: keep-alive entre warms
         try:
@@ -1019,7 +1037,18 @@ def _engine_warm_one(engine, s, delay=0):
             r.close()
         log_ev('engine_warm_ok', ih=ih[:12])
         bps = got / max(_st.CLOCK.time() - t0, 0.01)
-        if got >= 1024 * 1024 and bps >= _ENG_MIN_SPEED:
+        post = _eng_stats(engine, ih, fi)
+        # la piezas servidas desde disco no miden swarm: fresh = bytes que el
+        # file ganó por el wire durante el fetch; si <mitad eran nuevos y el
+        # file no está ~completo, bps describe al DISCO (caso real: 🚀 82MB/s
+        # en un ih cuyo swarm iba a <200KB/s — el play se estrelló igual)
+        has_f = (pre is not None and len(pre) > 7
+                 and post is not None and len(post) > 7 and post[7])
+        fresh = post[6] - pre[6] if has_f else got
+        if got >= 1024 * 1024 and bps >= _ENG_MIN_SPEED and (
+                fresh >= got // 2
+                or (post is not None and len(post) > 7 and post[7]
+                    and post[6] >= post[7] * _ENG_FULL_FILE)):
             _eng_mark_alive(ih, int(bps))
     except Exception as e:                            # noqa: BLE001 — best-effort
         log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])

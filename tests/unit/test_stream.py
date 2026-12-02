@@ -2214,7 +2214,8 @@ class TestEngineWarm(unittest.TestCase):
             def close(self): pass
         class _Sess:
             def get(self, u, headers=None, timeout=0, stream=False):
-                seen['url'], seen['range'] = u, (headers or {}).get('Range')
+                if headers and 'Range' in headers:   # ignora los stats.json
+                    seen['url'], seen['range'] = u, headers['Range']
                 return _R()
         s = self._tor()
         with mock.patch.object(S, '_session', return_value=_Sess()), \
@@ -2250,6 +2251,56 @@ class TestEngineWarm(unittest.TestCase):
         finally:
             S._ENG_ALIVE.pop(ih, None)
             undo()
+
+    def test_warm_one_cached_no_marca(self):
+        """MB servido desde DISCO (cabecera ya descargada) no mide swarm:
+        fresh<mitad y file incompleto -> sin ALIVE; lo decide el check por
+        delta (caso real: 🚀 82.1MB/s en ih con swarm a <200KB/s -> el
+        play se estrelló igual)."""
+        chunks = [b'x' * 65536] * 16                    # 1MB servido al instante
+        class _R:
+            def iter_content(self, n): return iter(chunks)
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                return _R()
+        ih = 'd' * 40
+        # pre/post stats: el file ya tenía 400/500MB; el fetch apenas suma
+        # bytes verificados -> la velocidad medida era lectura de disco.
+        st = [(0, 10, 0, 5_000_000, 4, 40, 400_000_000, 500_000_000),
+              (0, 10, 0, 5_000_000, 4, 40, 400_300_000, 500_000_000)]
+        try:
+            with mock.patch.object(S, '_session', return_value=_Sess()), \
+                    mock.patch.object(S, '_eng_stats', side_effect=st), \
+                    mock.patch.object(S._POOL_WARM, 'submit'):
+                S._engine_warm_one('http://eng:8080',
+                                   {'infoHash': ih, 'fileIdx': 0})
+            self.assertNotIn(ih, S._ENG_ALIVE)
+        finally:
+            S._ENG_ALIVE.pop(ih, None)
+
+    def test_warm_one_file_completo_si_marca(self):
+        """File ~completo: la velocidad de disco ES la de reproducción
+        (nada depende del swarm) -> ALIVE con el bps medido."""
+        chunks = [b'x' * 65536] * 16
+        class _R:
+            def iter_content(self, n): return iter(chunks)
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                return _R()
+        ih = 'e' * 40
+        st = [(0, 10, 0, 5_000_000, 4, 40, 490_000_000, 500_000_000),
+              (0, 10, 0, 5_000_000, 4, 40, 490_300_000, 500_000_000)]
+        try:
+            with mock.patch.object(S, '_session', return_value=_Sess()), \
+                    mock.patch.object(S, '_eng_stats', side_effect=st), \
+                    mock.patch.object(S._POOL_WARM, 'submit'):
+                S._engine_warm_one('http://eng:8080',
+                                   {'infoHash': ih, 'fileIdx': 0})
+            self.assertIn(ih, S._ENG_ALIVE)
+        finally:
+            S._ENG_ALIVE.pop(ih, None)
 
     def test_warm_one_lectura_parcial_no_marca(self):
         """Menos de 1MB servido (engine vivo, wire lento) -> sin ALIVE;
@@ -2559,6 +2610,15 @@ class TestEngineVerdict(unittest.TestCase):
                     (2, 25, 160_000, 6_000_000, 5, 30))      # +5MB/20s
         self.assertNotIn(self.IH, S._ENG_DEAD)
         self.assertNotIn(self.IH, S._ENG_ALIVE)
+
+    def test_check_file_completo_alive(self):
+        """File ~completo + swarm parado -> ALIVE: se sirve desde disco;
+        delta≈0 ya no es firma de muerte para ese ih (caso real: ih con
+        el episodio entero cacheado tras una sesión anterior)."""
+        self._check((1, 20, 0, 601_000_000, 4, 50, 489_823_514, 489_823_514),
+                    (1, 20, 0, 601_000_000, 4, 50, 489_823_514, 489_823_514))
+        self.assertIn(self.IH, S._ENG_ALIVE)
+        self.assertNotIn(self.IH, S._ENG_DEAD)
 
     def test_stats_none_si_no_dict(self):
         class _R:
