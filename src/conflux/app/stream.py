@@ -741,6 +741,9 @@ _WARM_C: dict = {}            # (ih,fi) -> ts del último warm
 _WARM_PEND: set = set()       # warms en vuelo — dedup entre requests seguidas
 _WARM_TTL = 900               # 15min: el engine suelta torrents idle
 _WARM_TIMEOUT = 25
+_WARM_MAX_B = 4 << 20      # tope de lectura: el Range pide 1MB — un engine
+                           # que lo ignore no puede hacer leer el fichero
+                           # entero hasta el timeout (hasta 25s x velocidad)
 
 # ---- veredicto engine (stats.json post-warm): swarm que el engine no sirve ----
 _ENG_DEAD: dict = {}          # ih -> ts — engine intentó y apenas mueve bytes
@@ -1024,7 +1027,8 @@ def _engine_warm_one(engine, s, delay=0):
     piezas — al dar play el TTFB es ~1-2s en vez de 5-15s — Y mide el
     throughput real del wire (bytes/tiempo): >=200KB/s marca ALIVE con la
     velocidad medida (el 🚀 sale al instante y con el número real, no una
-    proxy). Coste: ~1MB de bajada por warm — necesario en engines que
+    proxy). Coste: ~1MB de bajada por warm (tope _WARM_MAX_B si el engine
+    ignora el Range) — necesario en engines que
     solo bajan lo pedido (libtorrent): los 64B de antes dejaban
     downloadSpeed~0 en las muestras del veredicto -> inconcluso sin badge.
     La medida solo es honesta si las piezas venían DEL WIRE: compara
@@ -1048,7 +1052,8 @@ def _engine_warm_one(engine, s, delay=0):
             got = 0
             for chunk in r.iter_content(65536):
                 got += len(chunk)
-                if _st.CLOCK.time() - t0 > _WARM_TIMEOUT:
+                if got >= _WARM_MAX_B \
+                        or _st.CLOCK.time() - t0 > _WARM_TIMEOUT:
                     break                               # engine vivo pero wire lento
         finally:
             r.close()

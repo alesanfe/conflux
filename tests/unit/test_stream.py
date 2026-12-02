@@ -2318,6 +2318,31 @@ class TestEngineWarm(unittest.TestCase):
                                {'infoHash': ih, 'fileIdx': 0})
         self.assertNotIn(ih, S._ENG_ALIVE)
 
+    def test_warm_one_acota_bytes_leidos(self):
+        """Engine que ignora el Range no puede hacer leer el fichero entero
+        hasta el timeout: el tope _WARM_MAX_B corta la lectura (antes un
+        engine rápido sin Range bufaba hasta 25s x velocidad por warm)."""
+        leidos = [0]
+        class _R:
+            def iter_content(self, n):
+                while True:
+                    leidos[0] += 1
+                    yield b'x' * 65536
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                return _R()
+        ih = 'f' * 40
+        try:
+            with mock.patch.object(S, '_session', return_value=_Sess()), \
+                    mock.patch.object(S._POOL_WARM, 'submit'):
+                S._engine_warm_one('http://eng:8080',
+                                   {'infoHash': ih, 'fileIdx': 0})
+            self.assertLessEqual(leidos[0],
+                                 S._WARM_MAX_B // 65536 + 1)
+        finally:
+            S._ENG_ALIVE.pop(ih, None)
+
     def test_warm_top3_torrents(self):
         """STR-005b: cubre el top-3 de torrents — elegir 1ª-3ª entra caliente;
         los http intercalados no cuentan."""
