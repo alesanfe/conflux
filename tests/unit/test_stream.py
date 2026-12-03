@@ -2530,14 +2530,18 @@ class TestEngineVerdict(unittest.TestCase):
     def setUp(self):
         self._d, self._a = dict(S._ENG_DEAD), dict(S._ENG_ALIVE)
         self._i, self._v = dict(S._IH_IDX), dict(S._IDX_V)
+        self._cc, self._cp = dict(S._CTRL_C), dict(S._CTRL_PEND)
         S._ENG_DEAD.clear(); S._ENG_ALIVE.clear()
         S._IH_IDX.clear(); S._IDX_V.clear()
+        S._CTRL_C.clear(); S._CTRL_PEND.clear()
 
     def tearDown(self):
         S._ENG_DEAD.clear(); S._ENG_DEAD.update(self._d)
         S._ENG_ALIVE.clear(); S._ENG_ALIVE.update(self._a)
         S._IH_IDX.clear(); S._IH_IDX.update(self._i)
         S._IDX_V.clear(); S._IDX_V.update(self._v)
+        S._CTRL_C.clear(); S._CTRL_C.update(self._cc)
+        S._CTRL_PEND.clear(); S._CTRL_PEND.update(self._cp)
 
     def _check(self, *samples, ctl=True):
         with mock.patch.object(S, '_timer',
@@ -2665,6 +2669,48 @@ class TestEngineVerdict(unittest.TestCase):
                     (1, 20, 0, 601_000_000, 4, 50, 489_823_514, 489_823_514))
         self.assertIn(self.IH, S._ENG_ALIVE)
         self.assertNotIn(self.IH, S._ENG_DEAD)
+
+    def test_control_cache_ttl(self):
+        """_eng_control_alive cachea por engine_url: dentro de _CTRL_TTL no
+        re-sondea; pasada la ventana sí. El estado sordo/oyente del engine
+        es global — una respuesta vale para todos los ihs."""
+        eng = 'http://eng:8080'
+        with mock.patch.object(S, '_eng_control_probe',
+                               return_value=True) as p:
+            self.assertTrue(S._eng_control_alive(eng))
+            self.assertTrue(S._eng_control_alive(eng))
+            p.assert_called_once()                       # 2ª = cache
+        S._CTRL_C[eng] = (time.time() - S._CTRL_TTL - 1, True)  # caducado
+        with mock.patch.object(S, '_eng_control_probe',
+                               return_value=False) as p:
+            self.assertFalse(S._eng_control_alive(eng))
+            p.assert_called_once()                       # re-sondeó
+
+    def test_control_dedup_en_vuelo(self):
+        """Dos veredictos sordos concurrentes comparten UNA sonda BBB —
+        antes cada uno creaba un engine efímero +15s y la avalancha de
+        announces retroalimentaba la sordera medida."""
+        eng = 'http://eng:8080'
+        calls = []
+        def slow(_engine):
+            calls.append(1)
+            time.sleep(0.5)
+            return True
+        res = []
+        t = threading.Thread(
+            target=lambda: res.append(S._eng_control_alive(eng)))
+        with mock.patch.object(S, '_eng_control_probe', side_effect=slow):
+            t.start()
+            for _ in range(200):             # espera a que el 1º esté en probe
+                if calls:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(calls)          # si no, el test sería inválido
+            self.assertTrue(S._eng_control_alive(eng))   # se suma y hereda
+            t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(calls, [1])         # una sola sonda para ambos
+        self.assertEqual(res, [True])
 
     def test_stats_none_si_no_dict(self):
         class _R:

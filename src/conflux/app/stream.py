@@ -879,7 +879,52 @@ def _eng_prune():
 _ENG_PROBE_IH = 'dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c'   # BBB ~500 seeds
 
 
+_CTRL_C: dict = {}          # engine_url -> (ts, control_alive)
+_CTRL_PEND: dict = {}       # engine_url -> Event — dedup de sondas en vuelo
+_CTRL_LOCK = threading.Lock()
+_CTRL_TTL = 120             # el estado sordo/oyente del engine es GLOBAL:
+                            # una sonda responde por todos los ihs ~2min
+_CTRL_WAIT = 35             # > GET(8s)+wait(15s)+stats(6s): cubrir la sonda
+
+
 def _eng_control_alive(engine):
+    """Wrapper con cache+dedup sobre _eng_control_probe: en una ráfaga de
+    veredictos sordos (sordera global del engine marca MUCHOS ih a la vez)
+    cada llamada creaba un engine BBB efímero + 15s de espera — la propia
+    avalancha de sondas retroalimentaba la tormenta de announces que se
+    estaba midiendo. Ahora una sonda en vuelo la comparten todas (esperan
+    su veredicto) y el resultado se cachea _CTRL_TTL por engine_url."""
+    now = _st.CLOCK.time()
+    v = _CTRL_C.get(engine)
+    if v and now - v[0] < _CTRL_TTL:
+        return v[1]
+    with _CTRL_LOCK:
+        ev = _CTRL_PEND.get(engine)
+        if ev is None:
+            ev = threading.Event()
+            _CTRL_PEND[engine] = ev
+            mine = True
+        else:
+            mine = False
+    if not mine:
+        ev.wait(_CTRL_WAIT)                  # se suma a la sonda en vuelo
+        v = _CTRL_C.get(engine)
+        return bool(v and _st.CLOCK.time() - v[0] < _CTRL_TTL and v[1])
+    try:
+        ok = _eng_control_probe(engine)
+    except Exception:                        # noqa: BLE001 — nunca al timer
+        ok = False
+    _CTRL_C[engine] = (_st.CLOCK.time(), ok)
+    if len(_CTRL_C) > 50:                    # cota: engines configurados pocos
+        for k in sorted(_CTRL_C, key=lambda k: _CTRL_C[k][0])[:25]:
+            _CTRL_C.pop(k, None)
+    ev.set()                                 # despierta a los que esperaban
+    with _CTRL_LOCK:
+        _CTRL_PEND.pop(engine, None)
+    return ok
+
+
+def _eng_control_probe(engine):
     """Control de sordera global (mismo truco que la sonda del watchdog):
     engine efímero en Big Buck Bunny + ~15s. conns>0 o found>0 = el engine
     OYE trackers -> una firma 'anunció y nadie respondió' en el sospechoso
