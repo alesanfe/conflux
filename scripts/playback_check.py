@@ -51,7 +51,10 @@ def _pick_stream(kind):
     # el título suele llevar "N seeds" — el de más seeds resuelve más rápido
     import re
     def _seeds(s):
-        m = re.search(r'(\d+)', (s.get('title') or '') + (s.get('name') or ''))
+        # el titulo conflux lleva "👤 N" explicito; el primer \d+ a secas
+        # capturaba la resolucion (1080) o el tamaño — elegia torrents muertos
+        txt = (s.get('title') or '') + ' ' + (s.get('name') or '')
+        m = re.search(r'👤\s*(\d+)', txt) or re.search(r'(\d+)\s*(?:seed|seeders?\b)', txt, re.I)
         return int(m.group(1)) if m else 0
     cand.sort(key=_seeds, reverse=True)
     return cand[0]
