@@ -2343,6 +2343,71 @@ class TestEngineWarm(unittest.TestCase):
         finally:
             S._ENG_ALIVE.pop(ih, None)
 
+    def test_warm_one_prime_probe_tras_lectura(self):
+        """Tras un warm con datos, GET /hlsv2/probe?mediaURL= al engine:
+        las piezas de cabecera ya están en disco y el resultado queda en la
+        probe_cache del engine — al dar play master/variant no re-probean
+        (~5-15s menos de arranque en frío)."""
+        urls = []
+        chunks = [b'x' * 65536] * 16                    # 1MB -> got >= 64KB
+        class _R:
+            def __init__(self, body=b''): self._c = chunks if body is None else None
+            def iter_content(self, n): return iter(chunks)
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                urls.append(u)
+                return _R()
+        ih = 'c' * 40
+        try:
+            with mock.patch.object(S, '_session', return_value=_Sess()), \
+                    mock.patch.object(S._POOL_WARM, 'submit'):
+                S._engine_warm_one('http://eng:8080',
+                                   {'infoHash': ih, 'fileIdx': 0})
+            probes = [u for u in urls if '/hlsv2/probe?mediaURL=' in u]
+            self.assertEqual(len(probes), 1)
+            self.assertIn('mediaURL=http', probes[0])
+        finally:
+            S._ENG_ALIVE.pop(ih, None)
+
+    def test_warm_one_sin_datos_no_prime_probe(self):
+        """Warm seco (torrent muerto, <64KB): sin probe — sondear muertos
+        quema ~25s de ffprobe del engine en vano."""
+        urls = []
+        class _R:
+            def iter_content(self, n): return iter([b'x' * 128])
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                urls.append(u)
+                return _R()
+        with mock.patch.object(S, '_session', return_value=_Sess()), \
+                mock.patch.object(S._POOL_WARM, 'submit'):
+            S._engine_warm_one('http://eng:8080',
+                               {'infoHash': 'd' * 40, 'fileIdx': 0})
+        self.assertFalse([u for u in urls if '/hlsv2/probe' in u])
+
+    def test_warm_one_probe_error_no_rompe_warm(self):
+        """Probe 500/timeout es best-effort: el warm completa igual (el
+        engine re-probea en el play real)."""
+        class _R:
+            def iter_content(self, n): return iter([b'x' * 65536] * 16)
+            def close(self): pass
+        class _Sess:
+            def get(self, u, headers=None, timeout=0, stream=False):
+                if '/hlsv2/probe' in u:
+                    raise RuntimeError('probe boom')
+                return _R()
+        ih = 'e' * 40
+        try:
+            with mock.patch.object(S, '_session', return_value=_Sess()), \
+                    mock.patch.object(S._POOL_WARM, 'submit'):
+                S._engine_warm_one('http://eng:8080',
+                                   {'infoHash': ih, 'fileIdx': 0})   # no raise
+            self.assertNotIn((ih, 0), S._WARM_PEND)
+        finally:
+            S._ENG_ALIVE.pop(ih, None)
+
     def test_warm_top3_torrents(self):
         """STR-005b: cubre el top-3 de torrents — elegir 1ª-3ª entra caliente;
         los http intercalados no cuentan."""

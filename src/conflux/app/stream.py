@@ -1117,6 +1117,22 @@ def _engine_warm_one(engine, s, delay=0):
                 or (post is not None and len(post) > 7 and post[7]
                     and post[6] >= post[7] * _ENG_FULL_FILE)):
             _eng_mark_alive(ih, int(bps))
+        # probe-priming: con las piezas de cabecera ya en disco, un GET al
+        # probe del engine deja el resultado cacheado (probe_cache por
+        # file_idx) — al dar play el master/variant no esperan el ffprobe
+        # (~5-15s menos en el arranque en frío). Solo si el warm trajo datos:
+        # sondear un torrent muerto quema ~25s de ffprobe en vano. Best-effort
+        # total: el engine re-probea en el play si esto falla.
+        if got >= 65536:
+            try:
+                media_q = urllib.parse.quote(u, safe='')
+                pr = _session(urllib.parse.urlsplit(u).netloc).get(
+                    f"{engine}/hlsv2/probe?mediaURL={media_q}",
+                    timeout=_WARM_TIMEOUT)
+                log_ev('engine_probe_prime', ih=ih[:12], code=pr.status_code)
+                pr.close()
+            except Exception as pe:                       # noqa: BLE001
+                log_ev('engine_probe_prime_err', ih=ih[:12], err=repr(pe)[:60])
     except Exception as e:                            # noqa: BLE001 — best-effort
         log_ev('engine_warm_err', ih=ih[:12], err=repr(e)[:80])
     finally:
